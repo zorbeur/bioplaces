@@ -1,0 +1,22 @@
+{
+  "name": "Marché Local & Livraison",
+  "short_name": "Terroir & Clic",
+  "description": "Commandez des produits locaux et faites-vous livrer en vélo-cargo.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#10b981",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "https://api.dicebear.com/7.x/identicon/svg?seed=TerroirClic&backgroundColor=10b981",
+      "sizes": "192x192",
+      "type": "image/svg+xml"
+    },
+    {
+      "src": "https://api.dicebear.com/7.x/identicon/svg?seed=TerroirClic&backgroundColor=10b981",
+      "sizes": "512x512",
+      "type": "image/svg+xml"
+    }
+  ]
+}

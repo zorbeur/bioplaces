@@ -1,0 +1,6 @@
+{
+  "name": "Marché Local & Livraison",
+  "description": "Commandez des produits locaux et faites-vous livrer en partageant votre géolocalisation en temps réel.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
