@@ -52,7 +52,9 @@ export function AuthPanel({
   const [vehicleType, setVehicleType] = useState<'bike' | 'cargo_bike' | 'scooter' | 'van' | 'electric_car'>('cargo_bike');
   const [vehiclePlate, setVehiclePlate] = useState<string>('');
   const [vehiclePaperName, setVehiclePaperName] = useState<string>('');
+  const [vehiclePaperData, setVehiclePaperData] = useState<string>('');
   const [identityDocName, setIdentityDocName] = useState<string>('');
+  const [identityDocData, setIdentityDocData] = useState<string>('');
 
   const [error, setError] = useState<string>('');
   const [successMsg, setSuccessMsg] = useState<string>('');
@@ -70,7 +72,7 @@ export function AuthPanel({
     AuthService.getGoogleConfig()
       .then((cfg) => {
         if (!active) return;
-        setGoogleConfigured(Boolean(cfg.configured));
+        setGoogleConfigured(Boolean(cfg.isConfigured ?? cfg.configured));
       })
       .catch(() => {});
 
@@ -186,7 +188,9 @@ export function AuthPanel({
             vehicleType,
             vehiclePlate: vehiclePlate.trim() || undefined,
             vehiclePaperName: vehiclePaperName.trim(),
-            identityDocName: identityDocName.trim()
+            vehiclePaperData: vehiclePaperData || undefined,
+            identityDocName: identityDocName.trim(),
+            identityDocData: identityDocData || undefined
           } : undefined
         });
 
@@ -585,7 +589,10 @@ export function AuthPanel({
                       sublabel="Assurance, carte grise ou certificat"
                       docType="vehicle_paper"
                       currentFileName={vehiclePaperName}
-                      onFileSelected={(fileName) => setVehiclePaperName(fileName)}
+                      onFileSelected={(fileName, fileData) => {
+                        setVehiclePaperName(fileName);
+                        setVehiclePaperData(fileData && fileData.startsWith('data:') ? fileData : '');
+                      }}
                     />
 
                     <DocumentUploader
@@ -593,7 +600,10 @@ export function AuthPanel({
                       sublabel="CNI, Passeport ou Permis de conduire"
                       docType="identity_card"
                       currentFileName={identityDocName}
-                      onFileSelected={(fileName) => setIdentityDocName(fileName)}
+                      onFileSelected={(fileName, fileData) => {
+                        setIdentityDocName(fileName);
+                        setIdentityDocData(fileData && fileData.startsWith('data:') ? fileData : '');
+                      }}
                     />
                   </div>
                 )}

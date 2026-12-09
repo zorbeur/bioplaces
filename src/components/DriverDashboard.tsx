@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Bike, 
   MapPin, 
@@ -7,27 +7,22 @@ import {
   User, 
   AlertTriangle, 
   ShieldCheck, 
-  Fingerprint, 
-  RefreshCw, 
   QrCode, 
-  ScanLine, 
-  Camera, 
   Compass, 
   FileCheck2, 
-  Lock, 
-  Mail, 
   Copy, 
   Check,
   MessageSquare,
-  KeyRound
+  Navigation
 } from 'lucide-react';
 import { Order, User as UserType } from '../types';
+import { getAuthToken } from '../services/api';
 import { DeliveryLiveChat } from './DeliveryLiveChat';
 
 interface DriverDashboardProps {
   currentUser: UserType;
   orders: Order[];
-  onUpdateOrderStatus: (orderId: string, status: Order['status']) => void;
+  onUpdateOrderStatus: (orderId: string, status: Order['status'], deliveryCode?: string) => void;
   onSystemLogAdd: (message: string) => void;
 }
 
@@ -44,7 +39,81 @@ export function DriverDashboard({
   const [scanInputCode, setScanInputCode] = useState<string>('');
   const [scanError, setScanError] = useState<string>('');
   const [scanSuccess, setScanSuccess] = useState<boolean>(false);
-  const [isScanning, setIsScanning] = useState<boolean>(false);
+
+  const [gpsOrderId, setGpsOrderId] = useState<string | null>(null);
+  const [gpsError, setGpsError] = useState<string>('');
+  const [lastGpsCoords, setLastGpsCoords] = useState<{ latitude: number; longitude: number } | null>(null);
+  const watchIdRef = useRef<number | null>(null);
+  const gpsWsRef = useRef<WebSocket | null>(null);
+
+  const stopGpsSharing = () => {
+    if (watchIdRef.current !== null && 'geolocation' in navigator) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
+    }
+    if (gpsWsRef.current) {
+      try {
+        gpsWsRef.current.close();
+      } catch {}
+      gpsWsRef.current = null;
+    }
+    setGpsOrderId(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      stopGpsSharing();
+    };
+  }, []);
+
+  const toggleGpsSharing = (orderId: string) => {
+    setGpsError('');
+    if (gpsOrderId === orderId) {
+      stopGpsSharing();
+      return;
+    }
+    stopGpsSharing();
+    if (!('geolocation' in navigator)) {
+      setGpsError('La géolocalisation GPS n’est pas prise en charge par votre appareil.');
+      return;
+    }
+
+    const token = getAuthToken();
+    const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${wsProtocol}//${window.location.host}/ws/delivery${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+    const ws = new WebSocket(wsUrl);
+    gpsWsRef.current = ws;
+    setGpsOrderId(orderId);
+
+    const pushCoords = (latitude: number, longitude: number, accuracy?: number) => {
+      setLastGpsCoords({ latitude, longitude });
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: 'driver:location',
+          coordinates: { latitude, longitude, accuracy }
+        }));
+      }
+    };
+
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: 'join', orderId }));
+    };
+
+    watchIdRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        pushCoords(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy);
+      },
+      (err) => {
+        setGpsError(
+          err.code === 1
+            ? 'Permission GPS refusée par le navigateur.'
+            : 'Impossible de capter votre position GPS actuellement.'
+        );
+        stopGpsSharing();
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+    );
+  };
 
   if (!dp) {
     return (
@@ -73,7 +142,7 @@ export function DriverDashboard({
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // Run the QR check
+  // Verify the exact client handover code before marking delivered
   const handleVerifyQRCode = (order: Order, enteredCode: string) => {
     setScanError('');
     setScanSuccess(false);
@@ -81,18 +150,18 @@ export function DriverDashboard({
     const codeToVerify = enteredCode.trim().toUpperCase();
     const correctCode = `TERROIR-QR-${order.id.slice(-6).toUpperCase()}`;
 
-    if (codeToVerify === correctCode || codeToVerify === order.id.toUpperCase() || codeToVerify.includes(order.id.slice(-6).toUpperCase())) {
+    if (codeToVerify === correctCode || codeToVerify === order.id.toUpperCase()) {
       setScanSuccess(true);
-      onSystemLogAdd(`SCAN QR CODE VALIDÉ : Code lu correct pour la commande #${order.id.slice(-6).toUpperCase()}.`);
-      
-      setTimeout(() => {
-        onUpdateOrderStatus(order.id, 'delivered');
-        setScanModalOrder(null);
-        setScanInputCode('');
-        setScanSuccess(false);
-      }, 1500);
+      onSystemLogAdd(`CODE DE REMISE VALIDÉ : Commande #${order.id.slice(-6).toUpperCase()} remise au client.`);
+      if (gpsOrderId === order.id) {
+        stopGpsSharing();
+      }
+      onUpdateOrderStatus(order.id, 'delivered', codeToVerify);
+      setScanModalOrder(null);
+      setScanInputCode('');
+      setScanSuccess(false);
     } else {
-      setScanError('Code QR invalide ou signature de clé incorrecte pour ce colis.');
+      setScanError('Code de remise invalide pour ce colis (attendu : TERROIR-QR-XXXXXX).');
     }
   };
 
@@ -398,26 +467,49 @@ export function DriverDashboard({
                         )}
 
                         {order.status === 'delivering' && (
-                          <button
-                            type="button"
-                            disabled={!dp.isApproved}
-                            onClick={() => {
-                              setScanModalOrder(order);
-                              setScanInputCode('');
-                              setScanError('');
-                              setScanSuccess(false);
-                              setIsScanning(false);
-                            }}
-                            className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5 ${
-                              !dp.isApproved
-                                ? 'bg-slate-200 text-slate-400 border border-slate-200 cursor-not-allowed'
-                                : 'bg-indigo-600 hover:bg-indigo-600 text-white shadow-xs animate-pulse'
-                            }`}
-                          >
-                            <QrCode className="w-4 h-4" /> Remettre colis avec QR Code
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              disabled={!dp.isApproved}
+                              onClick={() => toggleGpsSharing(order.id)}
+                              className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 ${
+                                gpsOrderId === order.id
+                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
+                                  : 'bg-white border border-slate-300 hover:bg-slate-100 text-slate-800'
+                              }`}
+                            >
+                              <Navigation className="w-3.5 h-3.5" />
+                              {gpsOrderId === order.id ? 'GPS actif (Arrêter)' : 'Partager ma position GPS'}
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={!dp.isApproved}
+                              onClick={() => {
+                                setScanModalOrder(order);
+                                setScanInputCode('');
+                                setScanError('');
+                                setScanSuccess(false);
+                              }}
+                              className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5 ${
+                                !dp.isApproved
+                                  ? 'bg-slate-200 text-slate-400 border border-slate-200 cursor-not-allowed'
+                                  : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs'
+                              }`}
+                            >
+                              <QrCode className="w-4 h-4" /> Valider la remise client
+                            </button>
+                          </>
                         )}
                       </div>
+                      {gpsOrderId === order.id && lastGpsCoords && (
+                        <p className="text-[10px] font-mono text-emerald-700 font-bold w-full">
+                          Position transmise au client : {lastGpsCoords.latitude.toFixed(5)}, {lastGpsCoords.longitude.toFixed(5)}
+                        </p>
+                      )}
+                      {gpsError && (
+                        <p className="text-[10px] text-rose-600 font-bold w-full">{gpsError}</p>
+                      )}
                     </div>
                   </div>
                 );
@@ -428,15 +520,15 @@ export function DriverDashboard({
 
       </div>
 
-      {/* QR CODE SCANNER MODAL SIMULATOR */}
+      {/* CLIENT HANDOVER CODE CONFIRMATION MODAL */}
       {scanModalOrder && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-2xl max-w-md w-full p-5 text-center space-y-5 animate-slide-up select-none">
+          <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-2xl max-w-md w-full p-5 text-center space-y-5 animate-slide-up">
             
             {/* Modal Header */}
             <div className="flex justify-between items-center pb-2 border-b border-slate-100">
               <div className="text-left">
-                <span className="text-[10px] uppercase font-black text-slate-400 font-mono">Simulateur de validation</span>
+                <span className="text-[10px] uppercase font-black text-slate-400 font-mono">Confirmation de remise</span>
                 <h4 className="font-extrabold text-sm text-slate-900">Commande #COLIS-{scanModalOrder.id.slice(-6).toUpperCase()}</h4>
               </div>
               <button
@@ -448,72 +540,43 @@ export function DriverDashboard({
               </button>
             </div>
 
-            {/* QR Viewfinder simulator banner */}
-            <div className="relative bg-slate-950 aspect-square rounded-2xl overflow-hidden border-4 border-dashed border-indigo-500/80 p-6 flex flex-col justify-between text-white">
-              
-              {/* Camera corner indicators */}
-              <div className="absolute top-4 left-4 w-6 h-6 border-l-4 border-t-4 border-indigo-400 rounded-tl-sm"></div>
-              <div className="absolute top-4 right-4 w-6 h-6 border-r-4 border-t-4 border-indigo-400 rounded-tr-sm"></div>
-              <div className="absolute bottom-4 left-4 w-6 h-6 border-l-4 border-b-4 border-indigo-400 rounded-bl-sm"></div>
-              <div className="absolute bottom-4 right-4 w-6 h-6 border-r-4 border-b-4 border-indigo-400 rounded-br-sm"></div>
-
-              {/* Laser line effect */}
-              {isScanning && !scanSuccess && (
-                <div className="absolute left-0 right-0 h-1 bg-red-500 shadow-[0_0_12px_#ef4444] top-1/2 animate-bounce"></div>
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 flex flex-col items-center gap-3">
+              {scanSuccess ? (
+                <div className="space-y-2 text-center">
+                  <div className="w-14 h-14 rounded-full bg-emerald-500 mx-auto flex items-center justify-center">
+                    <CheckCircle2 className="w-8 h-8 text-white" />
+                  </div>
+                  <span className="block font-black uppercase text-emerald-700 text-xs tracking-wider">Remise confirmée</span>
+                </div>
+              ) : (
+                <>
+                  <QrCode className="w-12 h-12 text-indigo-600" />
+                  <p className="text-xs text-slate-600 font-semibold leading-relaxed">
+                    Demandez au client le code de remise affiché sur son reçu de suivi (format <code className="bg-white px-1.5 py-0.5 rounded border border-slate-200">TERROIR-QR-XXXXXX</code>) puis saisissez-le ci-dessous pour clôturer la course.
+                  </p>
+                </>
               )}
-
-              {/* Video Simulated frame */}
-              <div className="flex-1 flex flex-col items-center justify-center space-y-4">
-                {scanSuccess ? (
-                  <div className="space-y-2 text-center animate-bounce">
-                    <div className="w-16 h-16 rounded-full bg-emerald-500 mx-auto flex items-center justify-center">
-                      <CheckCircle2 className="w-10 h-10 text-white" />
-                    </div>
-                    <span className="block font-black uppercase text-emerald-400 text-xs tracking-wider">QR Code Lu ✓</span>
-                  </div>
-                ) : isScanning ? (
-                  <div className="space-y-2 text-center">
-                    <Compass className="w-12 h-12 text-slate-300 animate-spin mx-auto" />
-                    <span className="block text-xs text-slate-400 font-bold uppercase tracking-widest leading-none">Capture vidéo active...</span>
-                  </div>
-                ) : (
-                  <div className="space-y-3 text-center">
-                    <QrCode className="w-16 h-16 text-indigo-400 mx-auto animate-pulse" />
-                    <p className="text-xs text-slate-400 font-semibold max-w-xs mx-auto leading-normal">
-                      Veuillez scanner le QR Code affiché sur le récapitulatif de commande de l&apos;acheteur régulier.
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              {/* Bottom simulator stats */}
-              <div className="z-10 text-[9.5px] font-mono text-slate-500 flex justify-between bg-black/60 p-2 rounded-xl border border-white/5 uppercase">
-                <span>FPS: 30 • RESOLUTION: SECURE_QR</span>
-                <span>STATE: {scanSuccess ? 'VALIDATED' : isScanning ? 'SCANNING' : 'STANDBY'}</span>
-              </div>
             </div>
 
-            {/* Manual QR confirmation */}
+            {/* Manual code confirmation */}
             <div className="space-y-4 pt-1 font-sans">
               {!scanSuccess && (
                 <div className="space-y-1.5 text-left">
-                  <label className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Saisie du code de remise client :</label>
-                  <p className="text-[10px] text-slate-500 font-medium leading-normal">Demandez à l&apos;acheteur le code inscrit sur son e-ticket de commande (format <code>TERROIR-QR-XXXXXX</code>).</p>
-
+                  <label className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Code de remise client :</label>
                   <div className="flex gap-1.5 pt-1">
                     <input
                       type="text"
-                      placeholder="Saisir TERROIR-QR-XXXXXX"
+                      placeholder="TERROIR-QR-XXXXXX"
                       value={scanInputCode}
                       onChange={(e) => setScanInputCode(e.target.value)}
-                      className="flex-1 bg-slate-50 border border-slate-200 px-3 py-2 rounded-xl text-xs font-mono font-bold uppercase focus:outline-none"
+                      className="flex-1 bg-slate-50 border border-slate-200 px-3 py-2.5 rounded-xl text-xs font-mono font-bold uppercase focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
                     <button
                       type="button"
                       onClick={() => handleVerifyQRCode(scanModalOrder, scanInputCode)}
-                      className="bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl transition-colors cursor-pointer"
+                      className="bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs px-4 py-2.5 rounded-xl transition-colors cursor-pointer"
                     >
-                      Vérifier
+                      Valider
                     </button>
                   </div>
                 </div>
@@ -522,12 +585,6 @@ export function DriverDashboard({
               {scanError && (
                 <p className="p-2.5 bg-red-50 border border-red-100 rounded-xl text-[10.5px] font-bold text-red-700 leading-normal">
                   ⚠️ {scanError}
-                </p>
-              )}
-
-              {scanSuccess && (
-                <p className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] font-black text-emerald-800 leading-normal animate-pulse">
-                  ✓ Signature correcte lue ! Enregistrement de la transaction et mise à jour du carnet...
                 </p>
               )}
             </div>

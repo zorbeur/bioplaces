@@ -14,19 +14,20 @@
 
 ## Sommaire
 
-- [Aperçu des fonctionnalités](#-aperçu-des-fonctionnalités)
+- [Aperçu des fonctionnalités](#aperçu-des-fonctionnalités)
   - [Espace Acheteur / Client](#espace-acheteur--client)
   - [Espace Producteur / Vendeur](#espace-producteur--vendeur)
   - [Espace Livreur](#espace-livreur)
   - [Espace Administration](#espace-administration)
-- [Sécurité, authentification et gouvernance](#-sécurité-authentification-et-gouvernance)
-- [Architecture technique](#-architecture-technique)
-- [Base de données SQLite & API](#-base-de-données-sqlite--api)
-- [Structure du projet](#-structure-du-projet)
-- [Variables d'environnement](#-variables-denvironnement)
-- [Installation et démarrage en local](#-installation-et-démarrage-en-local)
-- [Déploiement avec Docker (1 commande)](#-déploiement-avec-docker-1-commande)
-- [Ergonomie mobile & PWA](#-ergonomie-mobile--pwa)
+- [Périmètre & limites opérationnelles actuelles](#périmètre--limites-opérationnelles-actuelles)
+- [Sécurité, authentification et gouvernance](#sécurité-authentification-et-gouvernance)
+- [Architecture technique](#architecture-technique)
+- [Base de données SQLite & API](#base-de-données-sqlite--api)
+- [Structure du projet](#structure-du-projet)
+- [Variables d'environnement](#variables-denvironnement)
+- [Installation et démarrage en local](#installation-et-démarrage-en-local)
+- [Déploiement avec Docker (1 commande)](#déploiement-avec-docker-1-commande)
+- [Ergonomie mobile & PWA](#ergonomie-mobile--pwa)
 
 ---
 
@@ -34,28 +35,36 @@
 
 ### Espace Acheteur / Client
 - **Catalogue du terroir** : Navigation par catégories (Maraîchage & Légumes, Fruits Tropicaux, Épicerie & Céréales, Épices & Infusions, Artisanat & Terroir), recherche instantanée et tri par note ou tarif.
-- **Simulateur de gros & tarifs dégressifs** : Calcul dynamique des remises par palier (`Détail`, `Semi-gros -12%` dès 10 unités, `Gros -22%` dès 30 unités) avec fiches de colisage coopératif.
-- **Panier & validation sécurisée** : Calcul automatique du sous-total, des frais de port, du seuil de livraison offerte et des éventuels acomptes. La connexion est requise pour passer commande et accéder au suivi.
+- **Tarifs dégressifs de gros (`src/utils/pricing.ts`)** : Remises calculées de manière identique côté client et côté serveur (`-12%` dès 10 unités, `-22%` dès 30 unités sur un même produit) avec simulateur de lots sur chaque fiche.
+- **Panier, parrainage & validation sécurisée** : Calcul serveur du sous-total remisé, déduction éventuelle d'un code de parrainage valide (`TERROIR-...`) sur la première commande non annulée, frais de livraison, seuil de gratuité et acompte. La connexion est requise pour commander et discuter.
 - **Suivi de commande & GPS en direct** :
-  - Géolocalisation navigateur ou saisie manuelle d'adresse.
-  - Timeline en temps réel (`Reçue` → `En préparation` → `Livraison vélo cargo` → `Livrée`), QR Code de retrait et reçu exportable PDF.
-  - Consignes instantanées au livreur via **WebSocket** (`/ws/delivery`) et messagerie directe avec le producteur.
-- **Fidélité, parrainage & notation** : Cumul de points d'activité, code de parrainage et évaluation étoilée des livraisons terminées.
+  - Géolocalisation navigateur du client lors de la commande ou saisie manuelle d'adresse.
+  - Timeline en temps réel (`Reçue` → `En préparation` → `Livraison vélo cargo` → `Livrée`), affichage de la position GPS réelle transmise par le livreur via WebSocket lorsqu'il active le partage, QR Code de retrait et reçu exportable PDF.
+  - Messagerie WebSocket chiffrée en AES-GCM (`/ws/delivery`) avec le livreur et messagerie directe avec le producteur (déchiffrée côté producteur).
+- **Fidélité & notation** : Score d'activité réel attribué par le serveur (`+10 pts` à la livraison confirmée, `+15 pts` lors d'un avis client, `+25 pts` pour le parrain à la livraison du filleul) et mise à jour directe de la note moyenne et du nombre d'avis des produits notés.
 
 ### Espace Producteur / Vendeur
 - **Validation administrative préalable** : Les nouveaux comptes producteurs sont créés en attente et activés après approbation par l'administrateur.
 - **Gestion d'étal** : Création, modification et suppression des fiches produits (tarifs, unités, stock disponible, pourcentage d'acompte, galerie multi-photos).
-- **Carnet d'expéditions & livreurs partenaires** : Préparation des commandes, affectation à des livreurs agréés (jusqu'à 3 partenaires liés via leur identifiant unique `DRV-...`), carte de densité des livraisons et messagerie client.
+- **Statistiques & carnet d'expéditions** : Graphiques calculés exclusivement à partir des commandes réelles non annulées sur 6 semaines, carte de répartition des commandes géolocalisées, affectation jusqu'à 3 livreurs partenaires agréés via leur identifiant `DRV-...` et messagerie client.
 
 ### Espace Livreur
-- **Dossier de candidature contrôlé** : Déclaration du véhicule (vélo cargo, vélo, scooter, utilitaire) et import des pièces justificatives (pièce d'identité et papier du véhicule) vérifiées par l'administration.
-- **Feuille de route & validation QR** : Suivi des courses attribuées, tchat WebSocket en direct avec l'acheteur et clôture de livraison par validation du QR Code de commande.
-- **Classement (Leaderboard)** : Suivi du score et du nombre de livraisons effectuées parmi les coursiers agréés.
+- **Dossier de candidature contrôlé** : Déclaration du véhicule (vélo cargo, vélo, scooter, utilitaire) et import des pièces justificatives (pièce d'identité et papier du véhicule avec aperçu binaire compressé) vérifiées par l'administration.
+- **Feuille de route, GPS en direct & validation de remise** : Suivi des courses attribuées, partage GPS navigateur en temps réel vers le client, messagerie WebSocket en direct et clôture de livraison après saisie et vérification stricte côté serveur du code de remise client (`TERROIR-QR-XXXXXX`).
+- **Classement (Leaderboard)** : Suivi du score réel et du nombre de livraisons effectuées parmi les coursiers agréés.
 
 ### Espace Administration
-- **Initialisation sécurisée du 1er administrateur** : Lors du premier démarrage sur base vierge, un onglet dédié **Admin 1er accès** permet de créer le premier compte superviseur (protégé optionnellement par `ADMIN_PASSCODE`). L'inscription est verrouillée dès qu'un administrateur existe.
-- **Modération RBAC** : Approbation ou rejet des dossiers producteurs et livreurs (avec motif par pièce justificative), promotion/changement de rôle et suspension de comptes.
-- **Curation & paramètres globaux** : Suppression de produits non conformes, configuration du nom de la place de marché, seuils financiers (livraison gratuite, panier minimum, acompte par défaut, récompense parrainage), gestion des catégories, journaux système et purge des commandes.
+- **Initialisation sécurisée du 1er administrateur** : Lors du premier démarrage sur base vierge, l'onglet dédié **Admin 1er accès** permet de créer le premier compte superviseur (protégé optionnellement par `ADMIN_PASSCODE`). L'inscription admin est verrouillée dès qu'un administrateur existe.
+- **Modération RBAC & pièces justificatives** : Approbation ou rejet des dossiers producteurs et livreurs (avec visualisation des pièces soumises et motif par document), changement de rôle et suspension de comptes.
+- **Curation, état serveur & paramètres globaux** : Suppression de produits non conformes, vérification en direct de `GET /api/health` (latence, connexion SQLite, uptime), journaux système, purge des commandes et configuration des seuils financiers et catégories.
+
+---
+
+## Périmètre & limites opérationnelles actuelles
+
+- **Règlement d'acompte simulé** : L'endpoint `POST /api/orders/:id/deposit` enregistre la confirmation d'acompte en base sans connexion à un prestataire bancaire externe (carte ou Mobile Money). L'interface mentionne explicitement qu'il s'agit d'une confirmation simulée.
+- **Validation de remise par saisie de code** : La clôture d'une livraison s'appuie sur la saisie du code client `TERROIR-QR-XXXXXX` vérifié côté serveur, sans flux vidéo caméra de lecture QR embarqué.
+- **Pièces justificatives livreur** : Les images importées sont compressées en DataURL dans le navigateur (et les PDF jusqu'à 380 Ko sont conservés pour aperçu admin ; au-delà, seul le nom du fichier est enregistré).
 
 ---
 
@@ -63,11 +72,11 @@
 
 - **Authentification robuste** : Mots de passe hachés côté serveur avec `bcryptjs`, sessions signées par **JWT** (`jsonwebtoken`) transmises via cookie sécurisé (`HttpOnly`, `SameSite=None`, `Partitioned`) et en-tête `Authorization: Bearer`.
 - **Google OAuth 2.0 réel** : Intégration optionnelle via `GOOGLE_CLIENT_ID` et `GOOGLE_CLIENT_SECRET` (désactivée automatiquement tant que les identifiants serveur ne sont pas configurés).
-- **Calculs & transactions serveur** : Les totaux de commande, remises de gros, frais de livraison et acomptes sont recalculés côté serveur à partir de la base SQLite. Les stocks sont décrémentés atomiquement à la commande et restitués automatiquement si la commande est annulée.
+- **Calculs & transactions serveur** : Les totaux de commande, remises de gros, remises de parrainage, frais de livraison et acomptes sont recalculés côté serveur à partir de la base SQLite. Les stocks sont décrémentés atomiquement à la commande et restitués automatiquement si la commande est annulée.
 - **Contrôle d'accès strict** :
   - Chaque route REST et canal WebSocket vérifie l'identité JWT, le statut de suspension (`isBanned`), le rôle et l'appartenance à la ressource (client acheteur, producteur concerné, livreur assigné ou administrateur).
-  - La transition finale `delivering -> delivered` est réservée au livreur agréé assigné ou à l'administrateur.
-- **Protection HTTP & validation** : En-têtes durcis via `helmet`, validation stricte des entrées par schémas **Zod**, requêtes SQL paramétrées (`@libsql/client`) et protection CSRF sur les mutations.
+  - La transition finale `delivering -> delivered` par un livreur exige l'agrément actif du livreur, son affectation à la commande et la correspondance exacte du `deliveryCode` côté serveur.
+- **Chiffrement applicatif & durcissement HTTP** : Les messages de consigne utilisent Web Crypto `AES-GCM` 256 bits avec clé dérivée par commande (`PBKDF2`). Les routes HTTP utilisent `helmet`, la validation par schémas **Zod**, des requêtes SQL paramétrées (`@libsql/client`) et la protection CSRF sur les mutations.
 
 ---
 
@@ -85,23 +94,23 @@
 ## Base de données SQLite & API
 
 ### Tables SQLite (`src/api/db.ts`)
-- `users` : Comptes utilisateurs, rôles (`buyer`, `seller`, `driver`, `admin`), approbation producteur/livreur, pièces justificatives, score.
-- `products` : Catalogue local, propriétaire (`sellerId`), tarifs, unités, stock, images, notes.
-- `orders` : Commandes, articles JSON, montants calculés serveur, coordonnées GPS, livreur assigné, statut et paiement d'acompte.
-- `order_messages` : Historique de messagerie client ↔ producteur rattaché aux commandes.
-- `settings` : Configuration globale de la place de marché et drapeau de bootstrap administrateur (`adminClaimed`).
-- `logs` : Journal d'audit des actions système et administratives.
+- `users` : Comptes utilisateurs, rôles (`buyer`, `seller`, `driver`, `admin`), approbation producteur/livreur, justificatifs (`driverProfile` JSON), score.
+- `products` : Catalogue local, propriétaire (`sellerId`), tarifs, unités, stock, images, notes moyennes (`rating`) et nombre d'avis (`reviewCount`).
+- `orders` : Commandes, articles JSON, sous-total, remise parrainage (`referralDiscount`, `referralCodeUsed`), frais de livraison, coordonnées GPS, livreur assigné, statut, acompte et messages JSON.
+- `platform_settings` : Paramètres financiers, catégories et nom commercial de la place de marché.
+- `app_meta` : Métadonnées système (dont le verrouillage `adminClaimed` après création du 1er administrateur).
+- `logs` : Journal d'audit des événements système et administratifs.
 
 ### Principaux endpoints REST (`/api`)
-- `GET /api/health` — Vérification de disponibilité serveur et SQLite
+- `GET /api/health` — Statut HTTP, connexion SQLite, compteurs commandes/produits et uptime processus
 - `GET /api/auth/admin-status` & `POST /api/auth/claim-admin` — Vérification et création initiale du premier administrateur
 - `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout` — Authentification par e-mail/mot de passe
 - `GET /api/auth/google/config`, `GET /api/auth/google/url`, `GET /api/auth/google/callback` — Flux OAuth Google
 - `GET /api/products`, `POST /api/products`, `PUT /api/products/:id`, `DELETE /api/products/:id` — Gestion du catalogue
-- `GET /api/orders`, `POST /api/orders`, `PATCH /api/orders/:id/status`, `PATCH /api/orders/:id/deposit`, `PATCH /api/orders/:id/assign-driver`, `POST /api/orders/:id/rating`, `POST /api/orders/:id/messages` — Cycle complet des commandes
-- `GET /api/users/me`, `GET /api/users/leaderboard`, `GET /api/users`, `PATCH /api/users/:id/role`, `PATCH /api/users/me/drivers` — Profils, classements et modération
-- `GET /api/settings`, `PUT /api/settings`, `GET /api/logs`, `POST /api/logs` — Paramètres globaux et journaux
-- `WS /ws/delivery` — Canal temps réel authentifié pour consignes et suivi de livraison
+- `GET /api/orders`, `POST /api/orders`, `PATCH /api/orders/:id/status`, `POST /api/orders/:id/deposit`, `PATCH /api/orders/:id/assign-driver`, `POST /api/orders/:id/rating`, `POST /api/orders/:id/messages`, `DELETE /api/orders` — Cycle complet des commandes
+- `GET /api/users/me`, `GET /api/users/leaderboard`, `GET /api/users/drivers/lookup/:driverId`, `GET /api/users`, `PATCH /api/users/:id/role`, `PATCH /api/users/:id/ban`, `PATCH /api/users/me/drivers` — Profils, recherche livreur agréé, classements et modération
+- `GET /api/settings`, `PUT /api/settings`, `GET /api/logs`, `POST /api/logs` — Paramètres plateforme et journaux
+- `WS /ws/delivery` — Canal temps réel authentifié pour consignes et diffusion GPS livreur
 
 ---
 
@@ -119,15 +128,19 @@
 ├── .env.example                       # Modèle des variables d'environnement
 ├── public/
 │   ├── manifest.json                  # Manifeste PWA
-│   └── sw.js                          # Service Worker
+│   └── sw.js                          # Service Worker (cache network-first + notifications)
 └── src/
     ├── App.tsx                        # Shell applicatif, navigation responsive, panier & vues
     ├── index.css                      # Configuration Tailwind CSS v4 & mode sombre
     ├── types.ts                       # Modèles TypeScript partagés
     ├── data/
     │   └── products.ts                # Catalogue initial d'amorçage
+    ├── utils/
+    │   ├── crypto.ts                  # Chiffrement/déchiffrement client AES-GCM 256 bits
+    │   └── pricing.ts                 # Règles partagées des tarifs dégressifs de gros
     ├── services/
-    │   └── api.ts                     # Client HTTP API REST & gestion de jeton en mémoire
+    │   ├── api.ts                     # Client HTTP API REST & gestion de jeton en mémoire
+    │   └── useDeliveryWebSocket.ts    # Hook WebSocket temps réel (messages, GPS, présence)
     ├── api/
     │   ├── db.ts                      # Initialisation schéma SQLite & requêtes libSQL
     │   ├── websocket.ts               # Serveur WebSocket authentifié (/ws/delivery)
@@ -144,17 +157,17 @@
     │       ├── jwt.ts                 # Signature/vérification JWT & cookies
     │       └── oauthState.ts          # États anti-CSRF OAuth signés
     └── components/
-        ├── AdminDashboard.tsx         # Console d'administration, graphiques & modération
+        ├── AdminDashboard.tsx         # Console d'administration, état serveur & modération
         ├── AuthPanel.tsx              # Connexion, inscription multi-rôles & 1er accès admin
         ├── Confetti.tsx               # Animation visuelle de confirmation de commande
-        ├── DeliveryHeatmap.tsx        # Visualisation des zones de livraison
+        ├── DeliveryHeatmap.tsx        # Carte de répartition des commandes géolocalisées
         ├── DeliveryLiveChat.tsx       # Messagerie WebSocket en direct avec le livreur
-        ├── DocumentUploader.tsx       # Import des pièces justificatives livreur
-        ├── DriverDashboard.tsx        # Portail livreur, validation QR & suivi
-        ├── FideliteBadgeWidget.tsx    # Badges de fidélité & impact carbone
+        ├── DocumentUploader.tsx       # Import & compression des justificatifs livreur
+        ├── DriverDashboard.tsx        # Portail livreur, partage GPS & validation remise
+        ├── FideliteBadgeWidget.tsx    # Paliers honorifiques, score réel & parrainage
         ├── InAppToast.tsx             # Notifications toast applicatives
         ├── LeaderboardSection.tsx     # Classement des livreurs agréés
-        ├── OrderMap.tsx               # Sélection GPS & prévisualisation cartographique
+        ├── OrderMap.tsx               # Sélection GPS & aperçu position réelle
         ├── OrderTracker.tsx           # Suivi temps réel, QR pass, PDF & chat producteur
         ├── ProductCard.tsx            # Carte produit catalogue
         ├── ProductWholesaleWidget.tsx # Simulateur de lots de gros & conditionnements
@@ -236,4 +249,4 @@ Consultez [`README.docker.md`](./README.docker.md) pour la gestion du volume, de
 - **Navigation adaptative** : En-tête compact anti-débordement sur smartphone, tiroir de navigation mobile (menu hamburger) et barre inférieure fixe à 5 entrées (ou 2 entrées dédiées aux espaces professionnels).
 - **Mise en page responsive** : Grilles flexibles (`360px` à grand écran), fiches produits et modales adaptées au tactile, tableaux défilables horizontalement dans les portails de gestion.
 - **Mode clair / sombre** : Bascule dynamique et thème cohérent dans toute l'interface.
-- **Installation PWA** : Manifeste Web et instructions guidées pour Android et iOS Safari.
+- **Installation PWA** : Manifeste Web, Service Worker (`public/sw.js`) et instructions guidées pour Android et iOS Safari.

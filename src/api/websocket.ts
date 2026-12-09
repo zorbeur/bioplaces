@@ -17,6 +17,10 @@ interface ClientConnection {
 }
 
 const orderRooms = new Map<string, Set<ClientConnection>>();
+const latestDriverLocations = new Map<
+  string,
+  { coordinates: { latitude: number; longitude: number; accuracy?: number }; statusText?: string; timestamp: string }
+>();
 
 function parseCookieHeader(cookieHeader?: string): Record<string, string> {
   const cookies: Record<string, string> = {};
@@ -47,18 +51,29 @@ function checkRateLimit(client: ClientConnection): boolean {
   return true;
 }
 
-function isValidCoordinates(coords: any): coords is { lat: number; lng: number } {
-  return (
-    coords &&
-    typeof coords.lat === 'number' &&
-    typeof coords.lng === 'number' &&
-    Number.isFinite(coords.lat) &&
-    Number.isFinite(coords.lng) &&
-    coords.lat >= -90 &&
-    coords.lat <= 90 &&
-    coords.lng >= -180 &&
-    coords.lng <= 180
-  );
+function normalizeCoordinates(coords: any): { latitude: number; longitude: number; accuracy?: number } | null {
+  if (!coords || typeof coords !== 'object') return null;
+  const lat = typeof coords.latitude === 'number' ? coords.latitude : coords.lat;
+  const lng = typeof coords.longitude === 'number' ? coords.longitude : coords.lng;
+  if (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  ) {
+    return {
+      latitude: lat,
+      longitude: lng,
+      ...(typeof coords.accuracy === 'number' && Number.isFinite(coords.accuracy) && coords.accuracy >= 0
+        ? { accuracy: coords.accuracy }
+        : {})
+    };
+  }
+  return null;
 }
 
 export function setupWebSocketServer(httpServer: HttpServer) {
@@ -243,6 +258,7 @@ export function setupWebSocketServer(httpServer: HttpServer) {
                 orderId,
                 history,
                 participants: activeParticipants,
+                driverLocation: latestDriverLocations.get(orderId) || null,
                 e2eeEnabled: true
               })
             );
@@ -419,19 +435,22 @@ export function setupWebSocketServer(httpServer: HttpServer) {
           case 'driver:location': {
             if (!currentClient || (currentClient.role !== 'driver' && currentClient.role !== 'admin')) return;
             const { coordinates, statusText } = payload;
-            if (!isValidCoordinates(coordinates)) return;
+            const normalized = normalizeCoordinates(coordinates);
+            if (!normalized) return;
+
+            const locationPayload = {
+              coordinates: normalized,
+              statusText: typeof statusText === 'string' ? statusText.slice(0, 100) : undefined,
+              timestamp: new Date().toISOString()
+            };
+            latestDriverLocations.set(currentClient.orderId, locationPayload);
 
             broadcastToRoom(
               currentClient.orderId,
               {
                 type: 'driver:location_update',
                 orderId: currentClient.orderId,
-                coordinates: {
-                  lat: coordinates.lat,
-                  lng: coordinates.lng
-                },
-                statusText: typeof statusText === 'string' ? statusText.slice(0, 100) : undefined,
-                timestamp: new Date().toISOString()
+                ...locationPayload
               },
               ws
             );

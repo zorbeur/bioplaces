@@ -25,6 +25,9 @@ export interface Product {
 export interface CartItem {
   product: Product;
   quantity: number;
+  unitPrice?: number;
+  discountPercent?: number;
+  lineTotal?: number;
 }
 
 export interface LocationCoordinates {
@@ -54,6 +57,8 @@ export interface Order {
   items: CartItem[];
   subtotal: number;
   deliveryFee: number;
+  referralDiscount?: number;
+  referralCodeUsed?: string;
   total: number;
   totalAmount?: number;
   clientName: string;
@@ -77,7 +82,9 @@ export interface DriverProfile {
   vehicleType: 'bike' | 'cargo_bike' | 'scooter' | 'van' | 'electric_car';
   vehiclePlate?: string;
   vehiclePaperName?: string;
+  vehiclePaperData?: string;
   identityDocName?: string;
+  identityDocData?: string;
   idVerified: boolean;
   vehiclePaperVerified?: boolean;
   idRejectionReason?: string;

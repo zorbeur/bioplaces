@@ -39,12 +39,22 @@ function getBaseUrl(req: Request): string {
   return `${proto}://${host}`.replace(/\/$/, '');
 }
 
+const safeDocDataSchema = z
+  .string()
+  .max(550_000, 'Fichier justificatif trop volumineux (max ~400 Ko après compression).')
+  .refine(
+    (val) => /^data:(image\/(png|jpeg|jpg|webp)|application\/pdf);base64,[A-Za-z0-9+/=]+$/.test(val),
+    'Format DataURL invalide pour le justificatif.'
+  );
+
 const registerDriverProfileSchema = z.object({
   vehicleModel: z.string().trim().min(2).max(100),
   vehicleType: z.enum(['bike', 'cargo_bike', 'scooter', 'van', 'electric_car']),
   vehiclePlate: z.string().trim().max(30).optional(),
   vehiclePaperName: z.string().trim().min(2).max(150),
-  identityDocName: z.string().trim().min(2).max(150)
+  vehiclePaperData: safeDocDataSchema.optional(),
+  identityDocName: z.string().trim().min(2).max(150),
+  identityDocData: safeDocDataSchema.optional()
 });
 
 const registerSchema = z.object({
@@ -194,7 +204,9 @@ router.post('/register', authRateLimiter(25, 60_000), async (req, res) => {
                 vehicleType: driverProfile.vehicleType,
                 vehiclePlate: driverProfile.vehiclePlate || undefined,
                 vehiclePaperName: driverProfile.vehiclePaperName,
+                vehiclePaperData: driverProfile.vehiclePaperData,
                 identityDocName: driverProfile.identityDocName,
+                identityDocData: driverProfile.identityDocData,
                 idVerified: false,
                 vehiclePaperVerified: false,
                 isApproved: false,
@@ -276,6 +288,7 @@ router.get('/google/config', (req, res) => {
   const isConfigured = Boolean(process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim());
   res.json({
     isConfigured,
+    configured: isConfigured,
     redirectUri
   });
 });

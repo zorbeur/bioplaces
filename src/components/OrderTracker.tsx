@@ -29,11 +29,12 @@ import { Order, User as UserType } from '../types';
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
 import { DeliveryLiveChat } from './DeliveryLiveChat';
+import { useDeliveryWebSocket } from '../services/useDeliveryWebSocket';
 
 interface OrderTrackerProps {
   order: Order;
   onClose: () => void;
-  onUpdateStatus?: (orderId: string, nextStatus: Order['status']) => void;
+  onUpdateStatus?: (orderId: string, nextStatus: Order['status'], deliveryCode?: string) => void;
   onPayDeposit?: (orderId: string) => void;
   onSendMessage?: (orderId: string, senderId: string, senderName: string, senderRole: 'buyer' | 'seller', text: string) => void;
   currentUser?: UserType | null;
@@ -41,70 +42,38 @@ interface OrderTrackerProps {
   onSubmitRating?: (orderId: string, rating: number, feedback: string) => void;
 }
 
-// Definitions of key checkpoints for the delivery route in Lyon Metro area
-const ROUTE_POINTS = [
-  { x: 30, y: 170, label: "Ferme des Trois Chênes" },
-  { x: 90, y: 140, label: "Départementale D31" },
-  { x: 140, y: 90, label: "Voie Verte de la Saône" },
-  { x: 200, y: 110, label: "Passerelle cyclable" },
-  { x: 260, y: 70, label: "Quai de Saône" },
-  { x: 320, y: 100, label: "Pont Guillotière" },
-  { x: 370, y: 50, label: "Votre Domicile" }
-];
-
-interface PathPoint {
-  x: number;
-  y: number;
-  label: string;
-}
-
-const getPathPosition = (points: PathPoint[], progressValue: number) => {
-  if (points.length === 0) return { x: 0, y: 0, activeSegmentLabel: '' };
-  if (points.length === 1) return { x: points[0].x, y: points[0].y, activeSegmentLabel: points[0].label };
-  
-  const totalLength = points.length - 1;
-  const rawIndex = (progressValue / 100) * totalLength;
-  const index = Math.floor(rawIndex);
-  const fraction = rawIndex - index;
-  
-  if (index >= totalLength) {
-    const lastPoint = points[points.length - 1];
-    return { x: lastPoint.x, y: lastPoint.y, activeSegmentLabel: lastPoint.label };
-  }
-  
-  const p1 = points[index];
-  const p2 = points[index + 1];
-  
-  return {
-    x: p1.x + (p2.x - p1.x) * fraction,
-    y: p1.y + (p2.y - p1.y) * fraction,
-    activeSegmentLabel: p2.label
-  };
-};
-
-const getGpsLogText = (progressValue: number, currentStatus: Order['status']) => {
+const getGpsLogText = (currentStatus: Order['status'], hasLiveGps: boolean) => {
   if (currentStatus === 'cancelled') {
     return "Commande annulée — le stock des produits a été restitué.";
   }
   if (currentStatus === 'pending') {
-    return "En attente de confirmation commerciale par le producteur...";
+    return "En attente de confirmation par le producteur...";
   }
   if (currentStatus === 'preparing') {
-    return "Ferme : Emballage isotherme des primeurs et chargement du vélo cargo...";
+    return "Préparation en cours à la ferme / coopérative...";
   }
   if (currentStatus === 'delivered') {
-    return "Arrivé à destination ! Colis remis en mains propres.";
+    return "Colis remis en mains propres et confirmé.";
   }
-  if (progressValue <= 20) return "Mise en route du livreur partenaire — prise en charge des paniers";
-  if (progressValue <= 60) return "Transit fluide — acheminement en cours vers votre secteur";
-  return "Approche finale — arrivée imminente à votre adresse de livraison";
+  return hasLiveGps
+    ? "Position GPS en direct transmise par le livreur"
+    : "Livraison en cours — en attente du signal GPS du livreur";
 };
 
 export function OrderTracker({ order, onClose, onUpdateStatus, onPayDeposit, onSendMessage, currentUser, onReorder, onSubmitRating }: OrderTrackerProps) {
-  const [isOffline, setIsOffline] = useState(() => {
-    const manual = localStorage.getItem('local_marche_offline_sim') === 'true';
-    const realOffline = typeof navigator !== 'undefined' ? !navigator.onLine : false;
-    return manual || realOffline;
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+
+  // Live WebSocket telemetry (decrypted history + live driver GPS coordinates)
+  const {
+    messages: liveMessages,
+    driverLocation: liveDriverLocation,
+    status: wsStatus
+  } = useDeliveryWebSocket({
+    orderId: order.id,
+    currentUser,
+    initialMessages: order.messages || []
   });
 
   // Rating & Review State
@@ -141,15 +110,11 @@ export function OrderTracker({ order, onClose, onUpdateStatus, onPayDeposit, onS
 
   useEffect(() => {
     const checkState = () => {
-      const manual = localStorage.getItem('local_marche_offline_sim') === 'true';
-      const realOffline = typeof navigator !== 'undefined' ? !navigator.onLine : false;
-      setIsOffline(manual || realOffline);
+      setIsOffline(typeof navigator !== 'undefined' ? !navigator.onLine : false);
     };
-    const interval = setInterval(checkState, 1000);
     window.addEventListener('online', checkState);
     window.addEventListener('offline', checkState);
     return () => {
-      clearInterval(interval);
       window.removeEventListener('online', checkState);
       window.removeEventListener('offline', checkState);
     };
@@ -163,19 +128,10 @@ export function OrderTracker({ order, onClose, onUpdateStatus, onPayDeposit, onS
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [activeSegment, setActiveSegment] = useState<'tracking' | 'driver_ws' | 'seller_chat'>('tracking');
   const [typedMessage, setTypedMessage] = useState('');
-  const [isTyping, setIsTyping] = useState(false);
   const [lastSeenCount, setLastSeenCount] = useState(0);
 
-  const messagesCount = (order.messages || []).length;
-  
-  useEffect(() => {
-    if (messagesCount > 0) {
-      const lastMsg = order.messages?.[messagesCount - 1];
-      if (lastMsg && lastMsg.senderRole === 'seller') {
-        setIsTyping(false);
-      }
-    }
-  }, [messagesCount]);
+  const displayMessages = liveMessages.length > 0 ? liveMessages : (order.messages || []);
+  const messagesCount = displayMessages.length;
 
   useEffect(() => {
     if (activeSegment === 'seller_chat' || activeSegment === 'driver_ws') {
@@ -477,38 +433,38 @@ export function OrderTracker({ order, onClose, onUpdateStatus, onPayDeposit, onS
           </div>
         </div>
 
-        {/* Live Simulator Route Banner (ONLY shown during delivering status) */}
+        {/* Route Status Banner (ONLY shown during delivering status) */}
         {status === 'delivering' && (
           <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200 mt-4 space-y-3">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-slate-500 uppercase tracking-widest flex items-center gap-1">
-                <Compass className="w-3.5 h-3.5 animate-spin text-emerald-600" />
-                Transit Local
+              <span className="font-bold text-slate-600 uppercase tracking-widest flex items-center gap-1.5">
+                <Compass className="w-3.5 h-3.5 text-emerald-600" />
+                Acheminement en cours
               </span>
-              <span className="text-slate-600 font-mono font-bold">{progress}% du trajet effectué</span>
+              <span className="text-slate-600 font-mono font-bold">
+                {liveDriverLocation?.coordinates ? 'GPS livreur en direct' : 'Étape : En livraison'}
+              </span>
             </div>
             
-            {/* Elegant Roadway Line bar */}
             <div className="relative h-6 bg-slate-100 rounded-full overflow-hidden flex items-center px-2 border border-slate-200">
-              {/* Colored active path */}
               <div 
                 className="absolute left-0 top-0 bottom-0 bg-emerald-500 transition-all duration-500"
                 style={{ width: `${progress}%` }}
               />
-              
-              {/* Bike Icon at edge of active progress */}
               <div 
                 className="absolute transition-all duration-500 -translate-x-1/2 p-1 bg-white rounded-full border border-emerald-500 shadow-xs z-10 flex items-center justify-center"
                 style={{ left: `${Math.max(8, Math.min(progress, 94))}%` }}
               >
-                <Truck className="w-3.5 h-3.5 text-emerald-700 animate-pulse" />
+                <Truck className="w-3.5 h-3.5 text-emerald-700" />
               </div>
-
-              {/* Start & End Labels */}
               <div className="absolute left-2 text-[10px] text-slate-500 font-bold mix-blend-difference">Ferme</div>
               <div className="absolute right-2 text-[10px] text-emerald-900 font-bold">Chez Vous</div>
             </div>
-            <p className="text-[10px] text-slate-400 text-center animate-pulse">Déplacement simulé en temps réel du véhicule de livraison...</p>
+            <p className="text-[10px] text-slate-500 text-center font-medium">
+              {liveDriverLocation?.coordinates
+                ? `Signal GPS livreur reçu à ${new Date(liveDriverLocation.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
+                : 'Le livreur a pris en charge le panier (position GPS en direct affichée dès que partagée par le livreur).'}
+            </p>
           </div>
         )}
 
@@ -578,14 +534,14 @@ export function OrderTracker({ order, onClose, onUpdateStatus, onPayDeposit, onS
         </div>
 
         {/* Display Map Pin preview right inside tracker */}
-        {order.coordinates && (
+        {(order.coordinates || liveDriverLocation?.coordinates) && (
           <div className="space-y-3">
             {isOffline && (
               <div className="bg-amber-500/10 border border-amber-500/25 text-amber-900 rounded-2xl p-3 text-xs flex gap-2.5 items-start font-semibold">
-                <WifiOff className="w-4 h-4 text-amber-600 shrink-0 mt-0.5 animate-pulse" />
+                <WifiOff className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <div>
-                  <span className="font-extrabold block text-amber-950">Mode Hors-Ligne Actif • Zones Isolées</span>
-                  La géolocalisation et les statuts fonctionnent à l&apos;aide du cache local de l&apos;application. Le <strong className="text-emerald-700 font-extrabold">Drone Radar GPS</strong> reste entièrement fonctionnel.
+                  <span className="font-extrabold block text-amber-950">Connexion réseau perdue</span>
+                  Les dernières informations chargées restent consultables. Les mises à jour WebSocket reprendront automatiquement au retour d&apos;Internet.
                 </div>
               </div>
             )}
@@ -600,7 +556,7 @@ export function OrderTracker({ order, onClose, onUpdateStatus, onPayDeposit, onS
                   onClick={() => setActiveMapMode('radar')}
                   className={`flex-1 sm:flex-initial px-2.5 sm:px-3 py-1.5 sm:py-1 text-[10px] font-black rounded-lg transition-all cursor-pointer text-center ${activeMapMode === 'radar' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'}`}
                 >
-                  🚴 Drone Radar GPS
+                  📍 Repère Trajet
                 </button>
                 <button 
                   type="button"
@@ -614,37 +570,24 @@ export function OrderTracker({ order, onClose, onUpdateStatus, onPayDeposit, onS
 
             {activeMapMode === 'radar' ? (
               (() => {
-                const clientLat = order.coordinates ? order.coordinates.latitude : 45.7578;
-                const clientLng = order.coordinates ? order.coordinates.longitude : 4.8322;
-                const farmLat = clientLat - 0.0145;
-                const farmLng = clientLng - 0.0195;
-
-                const currentBikeLat = farmLat + (clientLat - farmLat) * (progress / 100);
-                const currentBikeLng = farmLng + (clientLng - farmLng) * (progress / 100);
-
-                const currentSpeed = status === 'delivering' ? (20 + Math.sin(progress * 0.15) * 2.5).toFixed(1) : (status === 'delivered' ? '0.0' : '0.0');
-
-                // Get bike XY position on our 400x200 path canvas
-                const bikePos = getPathPosition(ROUTE_POINTS, progress);
+                const liveCoords = liveDriverLocation?.coordinates;
+                const displayCoords = liveCoords || order.coordinates;
+                const hasLiveGps = Boolean(liveCoords);
 
                 return (
                   <div className="bg-slate-950 rounded-2xl border border-slate-800 p-4.5 shadow-lg overflow-hidden relative flex flex-col font-sans text-white select-none">
-                    {/* Live marker feed top right */}
                     <div className="absolute top-3 right-3 flex items-center gap-1.5 z-20">
                       <span className="flex h-2 w-2 relative">
-                        <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${status === 'delivering' ? 'bg-emerald-400' : 'bg-amber-400'}`}></span>
-                        <span className={`relative inline-flex rounded-full h-2 w-2 ${status === 'delivering' ? 'bg-emerald-500' : 'bg-amber-500'}`}></span>
+                        <span className={`relative inline-flex rounded-full h-2 w-2 ${hasLiveGps ? 'bg-emerald-500 animate-pulse' : status === 'delivered' ? 'bg-emerald-500' : 'bg-amber-500'}`}></span>
                       </span>
-                      <span className="font-mono text-[9px] uppercase tracking-wider font-extrabold text-slate-400">
-                        {status === 'delivering' ? 'Vélo actif' : status === 'delivered' ? 'Livré' : 'En transit'}
+                      <span className="font-mono text-[9px] uppercase tracking-wider font-extrabold text-slate-300">
+                        {hasLiveGps ? 'GPS Livreur en direct' : status === 'delivered' ? 'Livré' : 'Destination client'}
                       </span>
                     </div>
 
-                    {/* Canvas SVG Frame */}
-                    <div className="relative w-full h-44 bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden shadow-inner">
-                      {/* Custom SVG street coordinates design */}
-                      <svg className="w-full h-full" viewBox="0 0 400 200" preserveAspectRatio="none">
-                        {/* Background map grid lines */}
+                    {/* Clean Schematic SVG Route Vector */}
+                    <div className="relative w-full h-40 bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden shadow-inner">
+                      <svg className="w-full h-full" viewBox="0 0 400 180" preserveAspectRatio="none">
                         <defs>
                           <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
                             <path d="M 20 0 L 0 0 0 20" fill="none" stroke="#1e293b" strokeWidth="0.5" />
@@ -652,120 +595,72 @@ export function OrderTracker({ order, onClose, onUpdateStatus, onPayDeposit, onS
                         </defs>
                         <rect width="100%" height="100%" fill="url(#grid)" />
 
-                        {/* Dynamic background district landmarks */}
-                        <text x="20" y="25" fill="#475569" fontSize="8" fontWeight="bold" opacity="0.65">DISTRICT NORD</text>
-                        <text x="20" y="190" fill="#475569" fontSize="8" fontWeight="bold" opacity="0.65">GRIGNY - COUVENT MARAÎCHER</text>
-                        <text x="320" y="190" fill="#475569" fontSize="8" fontWeight="bold" opacity="0.65">LYON SUD-EST</text>
-
-                        {/* River Rhone or Saone graphic curving */}
                         <path
-                          d="M190,-20 Q215,80 155,130 T95,220"
-                          fill="none"
-                          stroke="#0ea5e9"
-                          strokeWidth="8"
-                          strokeOpacity="0.14"
-                          strokeLinecap="round"
-                        />
-                        <text x="135" y="145" fill="#38bdf8" fontSize="7" fontWeight="bold" opacity="0.25" transform="rotate(-30 135 145)">LA SAÔNE RIVER</text>
-
-                        {/* Secondary grid connecting streets for layout detailing */}
-                        <path d="M0,85 L400,105" fill="none" stroke="#2a3341" strokeWidth="1" strokeOpacity="1" strokeDasharray="3,3" />
-                        <path d="M225,0 L205,200" fill="none" stroke="#2a3341" strokeWidth="1" strokeOpacity="1" strokeDasharray="3,3" />
-
-                        {/* Trajectory Base Path line (gray track) */}
-                        <path
-                          d="M30,170 L90,140 L140,90 L200,110 L260,70 L320,100 L370,50"
+                          d="M40,130 L160,95 L260,80 L360,55"
                           fill="none"
                           stroke="#1e293b"
                           strokeWidth="4"
                           strokeLinecap="round"
-                          strokeLinejoin="round"
                         />
-
-                        {/* Trajectory Traversed Path line (interactive dashed dasharray overlay) */}
                         <path
-                          d="M30,170 L90,140 L140,90 L200,110 L260,70 L320,100 L370,50"
+                          d="M40,130 L160,95 L260,80 L360,55"
                           fill="none"
                           stroke="#10b981"
-                          strokeWidth="4.5"
+                          strokeWidth="4"
                           strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeDasharray="450"
-                          strokeDashoffset={450 - (450 * progress) / 100}
+                          strokeDasharray="360"
+                          strokeDashoffset={360 - (360 * progress) / 100}
                           className="transition-[stroke-dashoffset] duration-700 ease-out"
                         />
 
-                        {/* Farm Anchor Marker point */}
-                        <g transform="translate(30, 170)">
+                        <g transform="translate(40, 130)">
                           <circle r="12" fill="#022c22" stroke="#047857" strokeWidth="2" />
                           <g transform="translate(-6, -6)">
                             <Warehouse className="w-3 h-3 text-emerald-400" />
                           </g>
-                          <text x="14" y="3" fill="#64748b" fontSize="8" fontWeight="black" textAnchor="start">Maraîcher</text>
+                          <text x="16" y="4" fill="#94a3b8" fontSize="8.5" fontWeight="bold" textAnchor="start">
+                            {order.items[0]?.product?.producer || 'Producteur'}
+                          </text>
                         </g>
 
-                        {/* Home Destination Marker point */}
-                        <g transform="translate(370, 50)">
+                        <g transform="translate(360, 55)">
                           <circle r="12" fill="#1e1b4b" stroke="#4f46e5" strokeWidth="2" />
-                          <circle r="16" fill="none" stroke="#4f46e5" strokeWidth="1.5" className="animate-ping opacity-35" />
                           <g transform="translate(-6, -6)">
                             <Home className="w-3 h-3 text-indigo-400" />
                           </g>
-                          <text x="-14" y="3" fill="#a5b4fc" fontSize="8" fontWeight="black" textAnchor="end">Domicile</text>
+                          <text x="-16" y="4" fill="#c7d2fe" fontSize="8.5" fontWeight="bold" textAnchor="end">
+                            Domicile
+                          </text>
                         </g>
 
-                        {/* Cargo Bike moving indicator marker */}
-                        <g 
-                          transform={`translate(${bikePos.x}, ${bikePos.y})`}
-                          className="transition-transform duration-500 ease-out"
-                        >
-                          <circle r="14" fill="none" stroke="#10b981" strokeWidth="1" className="animate-ping opacity-45" />
-                          <circle r="9" fill="#064e3b" stroke="#10b981" strokeWidth="2" className="shadow-lg" />
-                          
-                          <g transform="translate(-5.5, -5.5)">
-                            <Bike className="w-2.75 h-2.75 text-emerald-400" />
+                        {status === 'delivering' && (
+                          <g transform={`translate(${40 + (320 * progress) / 100}, ${130 - (75 * progress) / 100})`}>
+                            <circle r="9" fill="#064e3b" stroke="#10b981" strokeWidth="2" />
+                            <g transform="translate(-5.5, -5.5)">
+                              <Bike className="w-2.75 h-2.75 text-emerald-400" />
+                            </g>
                           </g>
-                        </g>
+                        )}
                       </svg>
-
-                      {/* Display live segment text sticker in canvas */}
-                      {status === 'delivering' && (
-                        <div className="absolute top-2 left-2 bg-slate-950/85 backdrop-blur-xs border border-slate-800 px-2 py-0.5 rounded-md text-[8.5px] font-black text-slate-300 font-mono flex items-center gap-1.5 uppercase">
-                          <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse"></span>
-                          Ruelle : {bikePos.activeSegmentLabel}
-                        </div>
-                      )}
                     </div>
 
-                    {/* Live Telemetry cockpit readout bottom bar */}
-                    <div className="mt-2.5 bg-slate-900 border border-slate-800/85 p-2 rounded-xl flex items-center justify-between text-[10px] font-mono leading-none gap-2">
+                    {/* Real Coordinates Readout */}
+                    <div className="mt-2.5 bg-slate-900 border border-slate-800/85 p-2.5 rounded-xl flex flex-wrap items-center justify-between text-[10px] font-mono leading-none gap-2">
                       <div className="space-y-1">
-                        <div className="text-[7.5px] font-black text-slate-500 uppercase tracking-widest">POSITION GPS ACTUELLE</div>
+                        <div className="text-[7.5px] font-black text-slate-400 uppercase tracking-widest">
+                          {hasLiveGps ? 'COORDONNÉES LIVREUR (LIVE)' : 'COORDONNÉES DESTINATION'}
+                        </div>
                         <div className="text-emerald-400 font-bold flex items-center gap-1">
-                          <span className="w-1 h-1 rounded-full bg-emerald-500 animate-pulse"></span>
-                          {currentBikeLat.toFixed(6)}° N, {currentBikeLng.toFixed(6)}° E
+                          {displayCoords
+                            ? `${displayCoords.latitude.toFixed(5)}, ${displayCoords.longitude.toFixed(5)}`
+                            : 'Non partagées'}
                         </div>
                       </div>
 
-                      <div className="h-6 w-px bg-slate-800 shrink-0" />
-
-                      <div className="space-y-1 max-w-[50%]">
-                        <div className="text-[7.5px] font-black text-slate-500 uppercase tracking-widest">RAPPORT COPILOTE</div>
-                        <div className="text-slate-300 font-extrabold truncate">{getGpsLogText(progress, status)}</div>
+                      <div className="space-y-1 max-w-[60%]">
+                        <div className="text-[7.5px] font-black text-slate-400 uppercase tracking-widest">ÉTAT LIVE</div>
+                        <div className="text-slate-200 font-extrabold truncate">{getGpsLogText(status, hasLiveGps)}</div>
                       </div>
-
-                      <div className="h-6 w-px bg-slate-800 shrink-0" />
-
-                      <div className="space-y-1 text-right">
-                        <div className="text-[7.5px] font-black text-slate-500 uppercase tracking-widest text-right">VÉLOCIPÈDE</div>
-                        <div className="text-emerald-400 font-extrabold">{currentSpeed} km/h</div>
-                      </div>
-                    </div>
-
-                    {/* Progress strip line logs */}
-                    <div className="mt-2 bg-slate-900/40 p-2 rounded-xl text-[9px] text-slate-400 flex items-center gap-1.5 border border-slate-800/60 leading-none">
-                      <span className="text-indigo-400 select-none font-black shrink-0">📡 SYNCHRO :</span>
-                      <span className="text-slate-200 truncate font-semibold">{getGpsLogText(progress, status)}</span>
                     </div>
                   </div>
                 );
@@ -776,32 +671,38 @@ export function OrderTracker({ order, onClose, onUpdateStatus, onPayDeposit, onS
                   <div className="absolute top-2.5 right-2.5 bg-amber-500 text-white text-[9px] font-black uppercase px-2 py-0.5 rounded-sm flex items-center gap-1">
                     <WifiOff className="w-2.5 h-2.5" /> Hors-Ligne
                   </div>
-                  <WifiOff className="w-8 h-8 text-amber-500 animate-pulse shrink-0" />
-                  <span className="font-extrabold text-slate-800 text-xs text-left md:text-center">Carte Satellite Indisponible</span>
+                  <WifiOff className="w-8 h-8 text-amber-500 shrink-0" />
+                  <span className="font-extrabold text-slate-800 text-xs">Carte Google Maps indisponible hors ligne</span>
                   <p className="text-[10.5px] text-slate-500 max-w-sm font-semibold leading-normal">
-                    La carte Google nécessite du réseau mobile. Activez le <strong className="text-emerald-700 font-extrabold">Drone Radar GPS (Direct)</strong> ci-dessus pour un suivi autonome en zone d&apos;ombre !
+                    La carte Google nécessite une connexion Internet. Revenez sur le repère local pour consulter vos coordonnées enregistrées.
                   </p>
                   <button 
                     type="button"
                     onClick={() => setActiveMapMode('radar')}
                     className="bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-[10px] font-black uppercase tracking-wider py-2 px-3.5 rounded-xl shadow-xs transition-all cursor-pointer font-sans"
                   >
-                    Activer le Radar Local
+                    Afficher le repère local
                   </button>
                 </div>
               ) : (
                 <div className="rounded-2xl overflow-hidden border border-slate-200 h-44 shadow-inner relative bg-slate-100 animate-fade-in">
-                  <iframe
-                    id={`tracker-map-${order.id}`}
-                    title="Trajet de livraison direct"
-                    width="100%"
-                    height="100%"
-                    style={{ border: 0 }}
-                    src={`https://maps.google.com/maps?q=${order.coordinates.latitude},${order.coordinates.longitude}&t=&z=16&ie=UTF8&iwloc=&output=embed`}
-                    allowFullScreen
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                  />
+                  {(() => {
+                    const targetCoords = liveDriverLocation?.coordinates || order.coordinates;
+                    if (!targetCoords) return null;
+                    return (
+                      <iframe
+                        id={`tracker-map-${order.id}`}
+                        title="Trajet de livraison direct"
+                        width="100%"
+                        height="100%"
+                        style={{ border: 0 }}
+                        src={`https://maps.google.com/maps?q=${targetCoords.latitude},${targetCoords.longitude}&t=&z=16&ie=UTF8&iwloc=&output=embed`}
+                        allowFullScreen
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                      />
+                    );
+                  })()}
                 </div>
               )
             )}
@@ -883,17 +784,35 @@ export function OrderTracker({ order, onClose, onUpdateStatus, onPayDeposit, onS
               <p className="font-bold text-slate-700 uppercase tracking-wide text-[10px]">Reçu de commande</p>
               <span className="font-mono text-[9px] text-slate-400">#{order.id.slice(-6).toUpperCase()}</span>
             </div>
-            {order.items.map((item, idx) => (
-              <div key={idx} className="flex items-center justify-between py-2 text-slate-600">
-                <span className="font-medium flex items-center gap-1.5">
-                  <span className="bg-slate-100 px-1.5 py-0.5 rounded text-[10px] font-bold">{item.quantity}x</span>
-                  <span className="text-slate-800 font-bold">{item.product.name}</span>
-                </span>
-                <span className="font-bold text-slate-800">{(item.product.price * item.quantity).toLocaleString('fr-FR')} FCFA</span>
+            {order.items.map((item, idx) => {
+              const lineAmount = item.lineTotal ?? item.product.price * item.quantity;
+              return (
+                <div key={idx} className="flex items-center justify-between py-2 text-slate-600">
+                  <span className="font-medium flex items-center gap-1.5 flex-wrap">
+                    <span className="bg-slate-100 px-1.5 py-0.5 rounded text-[10px] font-bold">{item.quantity}x</span>
+                    <span className="text-slate-800 font-bold">{item.product.name}</span>
+                    {item.discountPercent && item.discountPercent > 0 && (
+                      <span className="bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded text-[9px] font-black">
+                        -{item.discountPercent}% gros
+                      </span>
+                    )}
+                  </span>
+                  <span className="font-bold text-slate-800">{lineAmount.toLocaleString('fr-FR')} FCFA</span>
+                </div>
+              );
+            })}
+            {order.referralDiscount && order.referralDiscount > 0 && (
+              <div className="flex items-center justify-between py-2 text-emerald-700 font-semibold">
+                <span>Remise parrainage ({order.referralCodeUsed})</span>
+                <span>-{order.referralDiscount.toLocaleString('fr-FR')} FCFA</span>
               </div>
-            ))}
+            )}
+            <div className="flex items-center justify-between py-2 text-slate-600 font-semibold">
+              <span>Frais de livraison</span>
+              <span>{order.deliveryFee === 0 ? 'Offerts' : `${order.deliveryFee.toLocaleString('fr-FR')} FCFA`}</span>
+            </div>
             <div className="flex items-center justify-between pt-3 font-black text-sm text-slate-950">
-              <span>Total Payé</span>
+              <span>Total commande</span>
               <span className="text-emerald-700">{order.total.toLocaleString('fr-FR')} FCFA</span>
             </div>
             
@@ -952,25 +871,25 @@ export function OrderTracker({ order, onClose, onUpdateStatus, onPayDeposit, onS
               </div>
               <div className="text-left font-sans">
                 <h4 className="font-extrabold text-slate-800 text-sm select-none">{order.items[0]?.product?.producer || 'Producteur Maraîcher'}</h4>
-                <p className="text-[10px] text-slate-400 font-semibold flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block"></span>
-                  Producteur en ligne • Prêt à répondre
+                <p className="text-[10px] text-slate-500 font-semibold flex items-center gap-1">
+                  <span className={`w-1.5 h-1.5 rounded-full inline-block ${wsStatus === 'connected' ? 'bg-emerald-500' : 'bg-slate-400'}`}></span>
+                  {wsStatus === 'connected' ? 'Messagerie synchronisée' : 'Messagerie par commande'}
                 </p>
               </div>
             </div>
             <div className="text-right">
               <span className="text-[9px] text-slate-400 font-bold block uppercase">Étal d'Origine</span>
-              <span className="text-xs text-indigo-700 font-extrabold">{order.items[0]?.product?.productionPlace || 'Basse-cour locale'}</span>
+              <span className="text-xs text-indigo-700 font-extrabold">{order.items[0]?.product?.productionPlace || 'Coopérative locale'}</span>
             </div>
           </div>
 
           {/* Offline indicator if disconnected */}
           {isOffline && (
             <div className="bg-amber-500 text-white px-5 py-2.5 flex items-center gap-2 shadow-inner border-b border-amber-600/30">
-              <WifiOff className="w-4 h-4 text-white shrink-0 animate-bounce" />
+              <WifiOff className="w-4 h-4 text-white shrink-0" />
               <div className="text-[10px] md:text-xs font-semibold leading-tight">
-                <span className="font-extrabold block">Mode Hors-Ligne activé pour zones reculées</span>
-                Vos messages sont d&apos;abord stockés de manière sécurisée en cache locale et seront relayés dès le rétablissement de la liaison radio 3G/4G.
+                <span className="font-extrabold block">Connexion Internet interrompue</span>
+                L&apos;envoi de nouveaux messages nécessite une connexion réseau. Le chat reprendra automatiquement au rétablissement de la connexion.
               </div>
             </div>
           )}
@@ -986,7 +905,7 @@ export function OrderTracker({ order, onClose, onUpdateStatus, onPayDeposit, onS
               <p className="opacity-80 text-[10px] font-sans text-slate-500">C'est le moment idéal pour poser vos questions de fraîcheur ou d'ajustement de panier !</p>
             </div>
 
-            {(order.messages || []).map((msg) => {
+            {displayMessages.map((msg) => {
               const isMe = msg.senderRole === 'buyer';
               return (
                 <div key={msg.id} className={`flex ${isMe ? 'justify-end' : 'justify-start'} animate-fade-in`}>
@@ -1006,19 +925,6 @@ export function OrderTracker({ order, onClose, onUpdateStatus, onPayDeposit, onS
                 </div>
               );
             })}
-
-            {isTyping && (
-              <div className="flex justify-start animate-fade-in">
-                <div className="bg-slate-100 border border-slate-200/80 px-3 py-2 rounded-2xl rounded-tl-none flex items-center gap-2">
-                  <span className="text-[10px] text-slate-500 font-bold italic">Le producteur rédige un message...</span>
-                  <div className="flex gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-slate-400 animate-bounce delay-100"></span>
-                    <span className="w-1.5 h-1.5 rounded-full bg-slate-400 animate-bounce delay-200"></span>
-                    <span className="w-1.5 h-1.5 rounded-full bg-slate-400 animate-bounce delay-300"></span>
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
 
           {/* Quick suggestions questions */}
@@ -1160,12 +1066,12 @@ export function OrderTracker({ order, onClose, onUpdateStatus, onPayDeposit, onS
               <div><span className="text-slate-400 font-bold">Tél :</span> <span className="font-extrabold text-slate-800">{order.clientPhone}</span></div>
               <div><span className="text-slate-400 font-bold">Remise QR Code :</span> <strong className="text-emerald-700 text-xs font-black">TERROIR-QR-{order.id.slice(-6).toUpperCase()}</strong></div>
               <div className="pt-1.5 border-t border-slate-200 flex justify-between font-bold text-xs text-slate-900">
-                <span>TOTAL PAYÉ</span>
+                <span>TOTAL COMMANDE</span>
                 <span className="text-emerald-700 font-black">{order.total.toLocaleString('fr-FR')} FCFA</span>
               </div>
             </div>
             <p className="text-[10px] text-slate-400 font-semibold leading-normal font-sans">
-              Ce flashcode certifié contient la clé cryptographique unique prouvant l&apos;authenticité de votre panier fermier.
+              Code de confirmation unique à communiquer au livreur pour valider la remise de votre panier.
             </p>
             <div className="flex gap-2">
               <button 

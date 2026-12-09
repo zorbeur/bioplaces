@@ -13,7 +13,7 @@ import orderRoutes from './src/api/routes/orders';
 import userRoutes from './src/api/routes/users';
 import { settingsRouter, logsRouter } from './src/api/routes/settings';
 
-import { initDb } from './src/api/db';
+import { initDb, getDb } from './src/api/db';
 import { getJwtSecret } from './src/api/utils/jwt';
 import { setupWebSocketServer } from './src/api/websocket';
 
@@ -88,7 +88,7 @@ async function startServer() {
     })(req, res, next);
   });
 
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '2mb' }));
   app.use(cookieParser());
 
   // API Routes MUST be registered BEFORE Vite / SPA fallback
@@ -100,7 +100,26 @@ async function startServer() {
   app.use('/api/logs', logsRouter);
 
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok' });
+    try {
+      const db = getDb();
+      res.json({
+        status: 'ok',
+        dbEngine: 'SQLite (libSQL)',
+        dbConnected: true,
+        ordersCount: db.data.orders.length,
+        productsCount: db.data.products.length,
+        uptimeSeconds: Math.floor(process.uptime()),
+        timestamp: new Date().toISOString()
+      });
+    } catch {
+      res.status(503).json({
+        status: 'error',
+        dbEngine: 'SQLite (libSQL)',
+        dbConnected: false,
+        uptimeSeconds: Math.floor(process.uptime()),
+        timestamp: new Date().toISOString()
+      });
+    }
   });
 
   // Ensure unmatched /api/* endpoints return JSON 404 rather than HTML

@@ -64,10 +64,47 @@ export function AdminDashboard({
   onNotify
 }: AdminDashboardProps) {
   const [adminTab, setAdminTab] = useState<'users' | 'catalog' | 'console' | 'settings'>('users');
-  const [docPreviewModal, setDocPreviewModal] = useState<{ title: string; filename: string } | null>(null);
+  const [docPreviewModal, setDocPreviewModal] = useState<{ title: string; filename: string; dataUrl?: string } | null>(null);
   const [rejectionModal, setRejectionModal] = useState<{ user: UserType; docType: 'id' | 'vehicle'; reason: string } | null>(null);
   const [confirmModal, setConfirmModal] = useState<{ title: string; message: string; confirmLabel: string; onConfirm: () => void } | null>(null);
   const [settingsSavedBanner, setSettingsSavedBanner] = useState<string>('');
+  const [healthMetrics, setHealthMetrics] = useState<{
+    status: string;
+    dbEngine?: string;
+    dbConnected?: boolean;
+    uptimeSeconds?: number;
+    latencyMs?: number;
+    error?: boolean;
+  } | null>(null);
+  const [healthLoading, setHealthLoading] = useState<boolean>(false);
+
+  const fetchServerHealth = async () => {
+    setHealthLoading(true);
+    const t0 = performance.now();
+    try {
+      const res = await fetch('/api/health');
+      const latencyMs = Math.round(performance.now() - t0);
+      if (!res.ok) throw new Error('Healthcheck failed');
+      const data = await res.json();
+      setHealthMetrics({
+        status: data.status || 'ok',
+        dbEngine: data.dbEngine,
+        dbConnected: Boolean(data.dbConnected),
+        uptimeSeconds: Number(data.uptimeSeconds || 0),
+        latencyMs
+      });
+    } catch {
+      setHealthMetrics({ status: 'unreachable', error: true });
+    } finally {
+      setHealthLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (adminTab === 'console') {
+      fetchServerHealth();
+    }
+  }, [adminTab]);
 
   // Local categories management
   const [localCategories, setLocalCategories] = useState<string[]>(() => {
@@ -321,7 +358,7 @@ export function AdminDashboard({
                                   u.id, 
                                   nextRole, 
                                   `Exploitation de ${u.name}`, 
-                                  'Région Lyonnaise (à 10km)'
+                                  'Zone locale (à définir)'
                                 );
                               } else {
                                 onUpdateUserRole(u.id, nextRole);
@@ -395,7 +432,8 @@ export function AdminDashboard({
                                       onClick={() =>
                                         setDocPreviewModal({
                                           title: "Pièce d'identité soumise",
-                                          filename: u.driverProfile?.identityDocName || 'non_fournie'
+                                          filename: u.driverProfile?.identityDocName || 'non_fournie',
+                                          dataUrl: u.driverProfile?.identityDocData
                                         })
                                       }
                                       className="text-indigo-600 hover:text-indigo-800 hover:underline font-extrabold text-[8px] tracking-wide shrink-0 cursor-pointer"
@@ -476,7 +514,8 @@ export function AdminDashboard({
                                       onClick={() =>
                                         setDocPreviewModal({
                                           title: 'Papiers du véhicule soumis',
-                                          filename: u.driverProfile?.vehiclePaperName || 'non_fournis'
+                                          filename: u.driverProfile?.vehiclePaperName || 'non_fournis',
+                                          dataUrl: u.driverProfile?.vehiclePaperData
                                         })
                                       }
                                       className="text-indigo-600 hover:text-indigo-800 hover:underline font-extrabold text-[8px] tracking-wide shrink-0 cursor-pointer"
@@ -729,31 +768,52 @@ export function AdminDashboard({
                   type="submit"
                   className="w-full bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs py-2.5 rounded-xl transition-all cursor-pointer shadow-xs flex items-center justify-center gap-2"
                 >
-                  <Megaphone className="w-4 h-4 shrink-0" /> Diffuser à la Terre entière
+                  <Megaphone className="w-4 h-4 shrink-0" /> Publier dans le journal système
                 </button>
               </form>
             </div>
 
-            {/* Simulated Server Indicators */}
+            {/* Real Server Health Indicators */}
             <div className="bg-white border border-slate-200 p-5 rounded-3xl shadow-xs space-y-4">
-              <div className="flex items-center gap-1 text-slate-800 font-extrabold text-xs">
-                <Activity className="w-4 h-4 text-emerald-500 shrink-0" /> Reston d&apos;activité serveur
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-slate-800 font-extrabold text-xs">
+                  <Activity className="w-4 h-4 text-emerald-500 shrink-0" /> État du serveur
+                </div>
+                <button
+                  type="button"
+                  onClick={fetchServerHealth}
+                  disabled={healthLoading}
+                  className="text-[10px] font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${healthLoading ? 'animate-spin' : ''}`} /> Tester
+                </button>
               </div>
               
               <div className="space-y-3 font-semibold">
                 <div className="flex justify-between items-center text-[11px]">
-                  <span className="text-slate-500">Node Container Status</span>
-                  <span className="text-emerald-600 font-extrabold flex items-center gap-1">🟢 En ligne (port 3000)</span>
+                  <span className="text-slate-500">API Express (/api/health)</span>
+                  {healthMetrics?.error ? (
+                    <span className="text-rose-600 font-extrabold">🔴 Hors ligne</span>
+                  ) : healthMetrics ? (
+                    <span className="text-emerald-600 font-extrabold">🟢 En ligne ({healthMetrics.latencyMs} ms)</span>
+                  ) : (
+                    <span className="text-slate-400 font-bold">Vérification...</span>
+                  )}
                 </div>
                 
                 <div className="flex justify-between items-center text-[11px]">
-                  <span className="text-slate-500">Database Engine Host</span>
-                  <span className="text-slate-800 font-bold">SQLite (libsql) Persistant</span>
+                  <span className="text-slate-500">Base de données</span>
+                  <span className="text-slate-800 font-bold">
+                    {healthMetrics?.dbEngine || 'SQLite (libSQL)'}{' '}
+                    {healthMetrics && (healthMetrics.dbConnected ? '✓' : '✗')}
+                  </span>
                 </div>
 
                 <div className="flex justify-between items-center text-[11px]">
-                  <span className="text-slate-500">Latency Peak (OSM Geocoding)</span>
-                  <span className="text-slate-800 font-mono font-bold">14 ms (Très fluide)</span>
+                  <span className="text-slate-500">Disponibilité processus</span>
+                  <span className="text-slate-800 font-mono font-bold">
+                    {healthMetrics?.uptimeSeconds !== undefined ? `${healthMetrics.uptimeSeconds} s` : '—'}
+                  </span>
                 </div>
               </div>
             </div>
@@ -765,9 +825,11 @@ export function AdminDashboard({
               <div className="flex items-center justify-between border-b border-slate-900 pb-3">
                 <div className="flex items-center gap-2">
                   <Terminal className="text-indigo-400 w-4 h-4" />
-                  <span className="font-mono text-xs font-black text-indigo-400">DEVCON / LIVE ROOT LOGGER</span>
+                  <span className="font-mono text-xs font-black text-indigo-400">JOURNAL SYSTÈME / AUDIT</span>
                 </div>
-                <span className="font-mono text-[9px] text-slate-500 font-bold">UPTIME: 100% SUCCESS RATE</span>
+                <span className="font-mono text-[9px] text-slate-400 font-bold">
+                  {systemLogs.length} entrée(s)
+                </span>
               </div>
 
               {/* Logs display container */}
@@ -1060,12 +1122,32 @@ export function AdminDashboard({
       {/* IN-APP MODALS (replacing browser alert/confirm/prompt) */}
       {docPreviewModal && (
         <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-[60] flex items-center justify-center p-4" onClick={() => setDocPreviewModal(null)}>
-          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-sm w-full p-6 space-y-4 text-left" onClick={(e) => e.stopPropagation()}>
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-md w-full p-6 space-y-4 text-left" onClick={(e) => e.stopPropagation()}>
             <h4 className="font-black text-sm text-slate-900">{docPreviewModal.title}</h4>
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 font-mono text-xs text-slate-700 break-all">
               {docPreviewModal.filename}
             </div>
-            <p className="text-[11px] text-slate-500 font-medium">Nom du justificatif déclaré par le candidat lors de son inscription.</p>
+            {docPreviewModal.dataUrl ? (
+              docPreviewModal.dataUrl.startsWith('data:application/pdf') ? (
+                <iframe
+                  src={docPreviewModal.dataUrl}
+                  title={docPreviewModal.title}
+                  className="w-full h-64 rounded-xl border border-slate-200 bg-slate-50"
+                />
+              ) : (
+                <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50 flex items-center justify-center max-h-64">
+                  <img
+                    src={docPreviewModal.dataUrl}
+                    alt={docPreviewModal.title}
+                    className="max-h-64 w-auto object-contain"
+                  />
+                </div>
+              )
+            ) : (
+              <p className="text-[11px] text-slate-500 font-medium">
+                Nom du justificatif déclaré lors de l&apos;inscription (aucun aperçu binaire enregistré pour ce fichier).
+              </p>
+            )}
             <div className="flex justify-end">
               <button
                 type="button"

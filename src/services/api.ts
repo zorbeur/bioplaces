@@ -60,7 +60,8 @@ export const AuthService = {
     if (res?.token) setAuthToken(res.token);
     return res?.user ?? res;
   },
-  getGoogleConfig: (): Promise<{ configured: boolean }> => apiFetch('/auth/google/config'),
+  getGoogleConfig: (): Promise<{ configured?: boolean; isConfigured?: boolean; redirectUri?: string }> =>
+    apiFetch('/auth/google/config'),
   getGoogleUrl: (): Promise<{ url: string }> => apiFetch('/auth/google/url'),
   logout: async () => {
     try {
@@ -101,10 +102,26 @@ export const ProductService = {
 export const OrderService = {
   getAll: () => apiFetch('/orders'),
   getById: (id: string) => apiFetch(`/orders/${encodeURIComponent(id)}`),
-  create: (data: any) => apiFetch('/orders', { method: 'POST', body: JSON.stringify(data) }),
+  create: (data: {
+    items: Array<{ productId: string; quantity: number }>;
+    clientName: string;
+    clientPhone: string;
+    deliveryAddress: string;
+    coordinates?: { latitude: number; longitude: number; accuracy?: number };
+    notes?: string;
+    referralCode?: string;
+  }) => apiFetch('/orders', { method: 'POST', body: JSON.stringify(data) }),
   payDeposit: (id: string) =>
     apiFetch(`/orders/${encodeURIComponent(id)}/deposit`, { method: 'POST' }),
-  updateStatus: (id: string, data: any) =>
+  updateStatus: (
+    id: string,
+    data: {
+      status?: 'pending' | 'preparing' | 'delivering' | 'delivered' | 'cancelled';
+      assignedDriverId?: string | null;
+      notes?: string;
+      deliveryCode?: string;
+    }
+  ) =>
     apiFetch(`/orders/${encodeURIComponent(id)}/status`, {
       method: 'PATCH',
       body: JSON.stringify(data),

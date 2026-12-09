@@ -38,9 +38,9 @@ export function DocumentUploader({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [fileType, setFileType] = useState<'image' | 'pdf' | null>(null);
   const [fileSizeStr, setFileSizeStr] = useState<string>('');
-  const [isScanning, setIsScanning] = useState<boolean>(false);
-  const [scanStatus, setScanStatus] = useState<'idle' | 'scanning' | 'valid' | 'invalid'>('idle');
+  const [scanStatus, setScanStatus] = useState<'idle' | 'valid' | 'invalid'>('idle');
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [infoNote, setInfoNote] = useState<string>('');
   const [showModalPreview, setShowModalPreview] = useState<boolean>(false);
 
   const formatFileSize = (bytes: number): string => {
@@ -49,11 +49,57 @@ export function DocumentUploader({
     return (bytes / (1024 * 1024)).toFixed(1) + ' Mo';
   };
 
-  const processFile = (file: File) => {
+  const readAsDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => reject(new Error('Lecture impossible'));
+      reader.readAsDataURL(file);
+    });
+
+  const compressImageToDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxDim = 900;
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            const ratio = Math.min(maxDim / width, maxDim / height);
+            width = Math.round(width * ratio);
+            height = Math.round(height * ratio);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            URL.revokeObjectURL(url);
+            resolve('');
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.75);
+          URL.revokeObjectURL(url);
+          resolve(dataUrl.length <= 540_000 ? dataUrl : '');
+        } catch {
+          URL.revokeObjectURL(url);
+          resolve('');
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        resolve('');
+      };
+      img.src = url;
+    });
+
+  const processFile = async (file: File) => {
     setErrorMsg('');
-    
-    // Check file type
-    const isImage = file.type.startsWith('image/') || file.name.match(/\.(png|jpe?g|webp)$/i);
+    setInfoNote('');
+
+    const isImage = file.type.startsWith('image/') || Boolean(file.name.match(/\.(png|jpe?g|webp)$/i));
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
 
     if (!isImage && !isPdf) {
@@ -62,7 +108,6 @@ export function DocumentUploader({
       return;
     }
 
-    // Check size limit (max 10MB)
     if (file.size > 10 * 1024 * 1024) {
       setErrorMsg('Le document sélectionné dépasse la taille maximale autorisée (10 Mo).');
       setScanStatus('invalid');
@@ -72,20 +117,29 @@ export function DocumentUploader({
     const sizeFormatted = formatFileSize(file.size);
     setFileSizeStr(sizeFormatted);
 
-    // Read and create preview URL
+    if (previewUrl && previewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(previewUrl);
+    }
     const objectUrl = URL.createObjectURL(file);
     setPreviewUrl(objectUrl);
     setFileType(isPdf ? 'pdf' : 'image');
 
-    // Scanning animation
-    setIsScanning(true);
-    setScanStatus('scanning');
+    let persistedDataUrl = '';
+    if (isImage) {
+      persistedDataUrl = await compressImageToDataUrl(file);
+      if (!persistedDataUrl && file.size <= 380 * 1024) {
+        persistedDataUrl = await readAsDataUrl(file).catch(() => '');
+      }
+    } else if (isPdf) {
+      if (file.size <= 380 * 1024) {
+        persistedDataUrl = await readAsDataUrl(file).catch(() => '');
+      } else {
+        setInfoNote('PDF > 380 Ko : aperçu local actif, nom du document transmis à l’administration.');
+      }
+    }
 
-    setTimeout(() => {
-      setIsScanning(false);
-      setScanStatus('valid');
-      onFileSelected(file.name, objectUrl, sizeFormatted);
-    }, 600);
+    setScanStatus('valid');
+    onFileSelected(file.name, persistedDataUrl, sizeFormatted);
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -187,11 +241,10 @@ export function DocumentUploader({
         </div>
       ) : (
         <div className="bg-white border border-emerald-300 rounded-2xl p-3 shadow-2xs relative overflow-hidden space-y-2.5">
-          {isScanning && (
-            <div className="absolute inset-0 bg-emerald-50/95 backdrop-blur-2xs flex items-center justify-center gap-2 z-20">
-              <div className="w-4 h-4 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin" />
-              <span className="text-xs font-bold text-emerald-800">Vérification du document en cours...</span>
-            </div>
+          {infoNote && (
+            <p className="text-[10px] text-amber-700 font-semibold bg-amber-50 border border-amber-200 px-2.5 py-1.5 rounded-xl">
+              {infoNote}
+            </p>
           )}
 
           <div className="flex items-center justify-between gap-3">
@@ -231,11 +284,11 @@ export function DocumentUploader({
                 </div>
                 <div className="flex items-center gap-2 mt-0.5">
                   <span className="text-[10px] text-slate-400 font-medium">
-                    {fileSizeStr || 'Document validé'}
+                    {fileSizeStr || 'Document joint'}
                   </span>
                   <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
                     <ShieldCheck className="w-3 h-3" />
-                    Conforme
+                    Prêt pour contrôle admin
                   </span>
                 </div>
               </div>
@@ -371,7 +424,7 @@ export function DocumentUploader({
 
             {/* Footer */}
             <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between bg-white text-[11px] text-slate-500">
-              <span>{fileSizeStr} • Statut conforme</span>
+              <span>{fileSizeStr} • Prêt pour validation</span>
               <button
                 type="button"
                 onClick={() => setShowModalPreview(false)}

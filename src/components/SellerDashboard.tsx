@@ -27,12 +27,12 @@ import {
   MessageSquare,
   Send
 } from 'lucide-react';
-import { Product, Order, User as UserType } from '../types';
+import { Product, Order, User as UserType, ChatMessage } from '../types';
 import { UserService } from '../services/api';
+import { decryptText } from '../utils/crypto';
 import { DeliveryHeatmap } from './DeliveryHeatmap';
 import { 
   ResponsiveContainer, 
-  ComposedChart,
   BarChart, 
   Bar, 
   XAxis, 
@@ -40,8 +40,6 @@ import {
   CartesianGrid, 
   Tooltip, 
   Legend, 
-  AreaChart, 
-  Area, 
   PieChart, 
   Pie, 
   Cell
@@ -54,7 +52,7 @@ interface SellerDashboardProps {
   onAddProduct: (prod: Product) => void;
   onUpdateProduct: (prod: Product) => void;
   onDeleteProduct: (id: string) => void;
-  onUpdateOrderStatus: (orderId: string, status: Order['status']) => void;
+  onUpdateOrderStatus: (orderId: string, status: Order['status'], deliveryCode?: string) => void;
   onUpdateUser: (updatedUser: UserType) => void;
   onAssignDriverToOrder: (orderId: string, driverId: string | undefined) => void;
   onSendMessage?: (orderId: string, senderId: string, senderName: string, senderRole: 'buyer' | 'seller', text: string) => void;
@@ -81,6 +79,7 @@ export function SellerDashboard({
   // Sub tabs
   const [panelTab, setPanelTab] = useState<'overview' | 'catalog' | 'orders' | 'drivers'>('overview');
   const [selectedChatOrder, setSelectedChatOrder] = useState<Order | null>(null);
+  const [decryptedSellerMsgs, setDecryptedSellerMsgs] = useState<ChatMessage[]>([]);
   const [sellerMsgText, setSellerMsgText] = useState('');
   const [driverIdInput, setDriverIdInput] = useState<string>('');
   const [driverError, setDriverError] = useState<string>('');
@@ -143,6 +142,36 @@ export function SellerDashboard({
     )
   );
 
+  // Decrypt encrypted order chat messages for seller modal view
+  const liveSelectedChatOrder = selectedChatOrder
+    ? orders.find((o) => o.id === selectedChatOrder.id) || selectedChatOrder
+    : null;
+
+  useEffect(() => {
+    let active = true;
+    async function hydrateChatMessages() {
+      if (!liveSelectedChatOrder) {
+        if (active) setDecryptedSellerMsgs([]);
+        return;
+      }
+      const rawMsgs = liveSelectedChatOrder.messages || [];
+      const resolved = await Promise.all(
+        rawMsgs.map(async (m) => {
+          if (m.encrypted && m.iv) {
+            const plain = await decryptText(m.text, m.iv, liveSelectedChatOrder.id);
+            return { ...m, text: plain };
+          }
+          return m;
+        })
+      );
+      if (active) setDecryptedSellerMsgs(resolved);
+    }
+    hydrateChatMessages();
+    return () => {
+      active = false;
+    };
+  }, [liveSelectedChatOrder]);
+
   // Calculate Seller financial statistics excluding cancelled orders
   const sellerRevenue = sellerOrders
     .filter(o => o.status !== 'cancelled')
@@ -153,7 +182,7 @@ export function SellerDashboard({
             item.product.sellerId === currentUser.id ||
             item.product.producer.toLowerCase() === sellerFarm.toLowerCase()
         )
-        .reduce((sub, item) => sub + item.product.price * item.quantity, 0);
+        .reduce((sub, item) => sub + (item.lineTotal ?? item.product.price * item.quantity), 0);
       return sum + orderSellerTotal;
     }, 0);
 
@@ -165,37 +194,40 @@ export function SellerDashboard({
     ? (sellerProducts.reduce((acc, p) => acc + p.rating, 0) / sellerProducts.length).toFixed(1)
     : '5.0';
 
-  // --- STATS SYSTEM CODE ---
+  // --- STATS SYSTEM CODE (REAL ORDERS ONLY) ---
   const [chartType, setChartType] = useState<'trend' | 'breakdown'>('trend');
   const [statsMetric, setStatsMetric] = useState<'volume' | 'revenue'>('revenue');
 
-  // Stable seed random helper to keep charts consistent but realistic for each producer
-  const getStableValue = (key: string, multiplier: number) => {
-    let hash = 0;
-    for (let i = 0; i < key.length; i++) {
-        hash = key.charCodeAt(i) + ((hash << 5) - hash);
-    }
-    const val = Math.abs(Math.sin(hash) * multiplier);
-    return val;
-  };
-
-  const sellerCategories = Array.from(new Set(sellerProducts.map(p => p.category)));
-  const activeCategories = sellerCategories.length > 0 ? sellerCategories : [
-    'Fruits & Légumes',
-    'Fromagerie & Laiterie',
-    'Boulangerie & Épicerie',
-    'Rucher & Douceurs',
-    'Œufs & Terroir'
-  ];
+  const nonCancelledSellerOrders = sellerOrders.filter((o) => o.status !== 'cancelled');
+  const sellerCategoriesFromOrders = Array.from(
+    new Set(
+      nonCancelledSellerOrders.flatMap((o) =>
+        o.items
+          .filter(
+            (item) =>
+              item.product.sellerId === currentUser.id ||
+              item.product.producer.toLowerCase() === sellerFarm.toLowerCase()
+          )
+          .map((item) => item.product.category)
+      )
+    )
+  );
+  const sellerCategoriesFromCatalog = Array.from(new Set(sellerProducts.map(p => p.category)));
+  const activeCategories = Array.from(
+    new Set([
+      ...sellerCategoriesFromOrders,
+      ...(sellerCategoriesFromCatalog.length > 0 ? sellerCategoriesFromCatalog : ['Maraîchage & Légumes'])
+    ])
+  );
 
   const getDaysAgo = (dateStr: string) => {
     try {
-        const ordDate = new Date(dateStr);
-        if (isNaN(ordDate.getTime())) return -1;
-        const dMs = Date.now() - ordDate.getTime();
-        return Math.floor(dMs / (1000 * 60 * 60 * 24));
-    } catch (e) {
-        return -1;
+      const ordDate = new Date(dateStr);
+      if (isNaN(ordDate.getTime())) return -1;
+      const dMs = Date.now() - ordDate.getTime();
+      return Math.floor(dMs / (1000 * 60 * 60 * 24));
+    } catch {
+      return -1;
     }
   };
 
@@ -209,57 +241,39 @@ export function SellerDashboard({
   ];
 
   const weeklyCategoryStats = weeksConfig.map((wk) => {
-    const statsObj: any = {
+    const statsObj: Record<string, any> = {
       weekLabel: wk.label,
       totalVolume: 0,
       totalRevenue: 0,
     };
 
-    // 1. Core baseline generation based on stable seeded values for this user & week
     activeCategories.forEach((cat) => {
-      const seedKey = `${currentUser.id}-${wk.id}-${cat}`;
-      // Stable seed random volume between 8 and 38 units based on week multiplier
-      const baselineVol = Math.floor(getStableValue(seedKey, 1.22) * 22) + 14; 
-      
-      // Calculate average price of products in this category for this seller, fallback to 2200 FCFA
-      const catProds = sellerProducts.filter(p => p.category === cat);
-      const avgPrice = catProds.length > 0
-        ? catProds.reduce((sum, p) => sum + p.price, 0) / catProds.length
-        : 2200;
-
-      const volumeKey = `${cat}_volume`;
-      const revenueKey = `${cat}_revenue`;
-
-      statsObj[volumeKey] = baselineVol;
-      statsObj[revenueKey] = Math.round(baselineVol * avgPrice);
-      
-      statsObj.totalVolume += statsObj[volumeKey];
-      statsObj.totalRevenue += statsObj[revenueKey];
+      statsObj[`${cat}_volume`] = 0;
+      statsObj[`${cat}_revenue`] = 0;
     });
 
-    // 2. Add real live orders data points
-    // Loop over current seller's orders
-    sellerOrders.forEach((order) => {
+    nonCancelledSellerOrders.forEach((order) => {
       const daysAgo = getDaysAgo(order.createdAt);
       if (daysAgo >= wk.minDays && daysAgo <= wk.maxDays) {
-        // Find items in this order belonging to current seller
         order.items.forEach((item) => {
-          if (item.product.producer.toLowerCase() === sellerFarm.toLowerCase()) {
+          if (
+            item.product.sellerId === currentUser.id ||
+            item.product.producer.toLowerCase() === sellerFarm.toLowerCase()
+          ) {
             const cat = item.product.category;
             const volumeKey = `${cat}_volume`;
             const revenueKey = `${cat}_revenue`;
 
-            // If the category is not already in statistics tracker, initialize it
             if (statsObj[volumeKey] === undefined) {
               statsObj[volumeKey] = 0;
               statsObj[revenueKey] = 0;
             }
 
+            const itemAmount = item.lineTotal ?? item.product.price * item.quantity;
             statsObj[volumeKey] += item.quantity;
-            statsObj[revenueKey] += (item.product.price * item.quantity);
-
+            statsObj[revenueKey] += itemAmount;
             statsObj.totalVolume += item.quantity;
-            statsObj.totalRevenue += (item.product.price * item.quantity);
+            statsObj.totalRevenue += itemAmount;
           }
         });
       }
@@ -280,18 +294,22 @@ export function SellerDashboard({
       volume,
       revenue
     };
-  });
+  }).filter((entry) => entry.volume > 0 || entry.revenue > 0);
 
   const CATEGORY_COLORS: Record<string, string> = {
-    'Fruits & Légumes': '#10b981', // Emerald
-    'Fromagerie & Laiterie': '#f59e0b', // Amber/Yellow
-    'Boulangerie & Épicerie': '#a855f7', // Purple
-    'Rucher & Douceurs': '#ec4899', // Pink
-    'Œufs & Terroir': '#06b6d4', // Cyan
+    'Maraîchage & Légumes': '#10b981',
+    'Fruits Tropicaux': '#f59e0b',
+    'Épicerie & Céréales': '#a855f7',
+    'Épices & Infusions': '#ec4899',
+    'Artisanat & Terroir': '#06b6d4',
   };
+  const FALLBACK_COLORS = ['#10b981', '#f59e0b', '#6366f1', '#ec4899', '#06b6d4', '#84cc16'];
 
   const getColorForCategory = (cat: string) => {
-    return CATEGORY_COLORS[cat] || '#64748b'; // default slate-500
+    if (CATEGORY_COLORS[cat]) return CATEGORY_COLORS[cat];
+    let hash = 0;
+    for (let i = 0; i < cat.length; i++) hash = cat.charCodeAt(i) + ((hash << 5) - hash);
+    return FALLBACK_COLORS[Math.abs(hash) % FALLBACK_COLORS.length];
   };
 
   // Categories available for selection (exclude 'Tous')
@@ -308,7 +326,7 @@ export function SellerDashboard({
   const handleOpenAddModal = () => {
     setFormName('');
     setFormCategory(FORM_CATEGORIES[0] || '');
-    setFormPrice(2.50);
+    setFormPrice(1500);
     setFormUnit('kg');
     setFormImageUrl('https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&q=80&w=450');
     setFormImages([]);
@@ -811,18 +829,46 @@ export function SellerDashboard({
                   </div>
                 </div>
 
-                {/* Growth indicator tips */}
-                <div className="bg-emerald-50/50 border border-emerald-200/20 rounded-2xl p-3 flex gap-3 text-emerald-950 items-start">
-                  <div className="bg-emerald-100 text-emerald-800 p-1.5 rounded-xl text-[10px] font-black shrink-0 leading-none">
-                    ▲ +12%
-                  </div>
-                  <div className="space-y-0.5">
-                    <span className="text-[9px] font-black uppercase tracking-wider text-emerald-800 block">Crescendo de Demande</span>
-                    <p className="text-[10.5px] leading-relaxed text-slate-600 font-semibold">
-                      Vos ventes progressent régulièrement de semaine en semaine. Ajustez vos fiches de stocks pour devancer l&apos;approvisionnement de fin de semaine.
-                    </p>
-                  </div>
-                </div>
+                {/* Real week-over-week growth indicator */}
+                {(() => {
+                  const currRev = weeklyCategoryStats[weeklyCategoryStats.length - 1]?.totalRevenue || 0;
+                  const prevRev = weeklyCategoryStats[weeklyCategoryStats.length - 2]?.totalRevenue || 0;
+                  const total6W = categoryBreakdown.reduce((s, e) => s + e.revenue, 0);
+                  let badgeLabel = '0%';
+                  let headline = 'Aucune vente récente';
+                  let detail = 'Vos statistiques s’actualiseront dès la première commande validée.';
+
+                  if (total6W > 0) {
+                    if (prevRev > 0) {
+                      const pct = Math.round(((currRev - prevRev) / prevRev) * 100);
+                      badgeLabel = `${pct >= 0 ? '▲ +' : '▼ '}${pct}%`;
+                      headline = pct >= 0 ? 'Progression hebdomadaire' : 'Repli vs semaine -1';
+                      detail = `Cette semaine : ${currRev.toLocaleString('fr-FR')} FCFA vs ${prevRev.toLocaleString('fr-FR')} FCFA la semaine précédente.`;
+                    } else if (currRev > 0) {
+                      badgeLabel = 'Nouveau';
+                      headline = 'Premières ventes de la semaine';
+                      detail = `${currRev.toLocaleString('fr-FR')} FCFA enregistrés sur les 7 derniers jours.`;
+                    } else {
+                      badgeLabel = 'Stable';
+                      headline = 'Activité sur 6 semaines';
+                      detail = `${total6W.toLocaleString('fr-FR')} FCFA cumulés sur les commandes non annulées.`;
+                    }
+                  }
+
+                  return (
+                    <div className="bg-emerald-50/50 border border-emerald-200/20 rounded-2xl p-3 flex gap-3 text-emerald-950 items-start">
+                      <div className="bg-emerald-100 text-emerald-800 px-2 py-1.5 rounded-xl text-[10px] font-black shrink-0 leading-none">
+                        {badgeLabel}
+                      </div>
+                      <div className="space-y-0.5">
+                        <span className="text-[9px] font-black uppercase tracking-wider text-emerald-800 block">{headline}</span>
+                        <p className="text-[10.5px] leading-relaxed text-slate-600 font-semibold">
+                          {detail}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </div>
@@ -856,9 +902,10 @@ export function SellerDashboard({
                   {sellerOrders
                     .filter(o => o.status === 'pending' || o.status === 'preparing')
                     .map((order) => {
-                      // Filter seller items
-                      const items = order.items.filter(i => i.product.producer.toLowerCase() === sellerFarm.toLowerCase());
-                      const itemsValue = items.reduce((sum, item) => sum + (item.product.price * item.quantity), 0);
+                      const items = order.items.filter(
+                        i => i.product.sellerId === currentUser.id || i.product.producer.toLowerCase() === sellerFarm.toLowerCase()
+                      );
+                      const itemsValue = items.reduce((sum, item) => sum + (item.lineTotal ?? item.product.price * item.quantity), 0);
 
                       return (
                         <div key={order.id} className="py-4.5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 first:pt-0 last:pb-0">
@@ -1108,13 +1155,12 @@ export function SellerDashboard({
           ) : (
             <div className="space-y-4.5">
               {sellerOrders.map((order) => {
-                // Filter only items from this seller
                 const sellerItems = order.items.filter(
                   item =>
                     item.product.sellerId === currentUser.id ||
                     item.product.producer.toLowerCase() === sellerFarm.toLowerCase()
                 );
-                const subtotal = sellerItems.reduce((acc, i) => acc + (i.product.price * i.quantity), 0);
+                const subtotal = sellerItems.reduce((acc, i) => acc + (i.lineTotal ?? i.product.price * i.quantity), 0);
 
                 const statusLabels = {
                   pending: { label: 'À Traiter / En Attente', bg: 'bg-slate-100 text-slate-800 border-slate-200' },
@@ -1188,7 +1234,7 @@ export function SellerDashboard({
                                 </div>
                               </div>
                               <span className="font-extrabold text-slate-800 text-right bg-white px-2.5 py-1 rounded-md border border-slate-200 shrink-0">
-                                Qté: {item.quantity} • <strong className="text-slate-900 font-black">{(item.product.price * item.quantity).toLocaleString('fr-FR')} FCFA</strong>
+                                Qté: {item.quantity} • <strong className="text-slate-900 font-black">{(item.lineTotal ?? item.product.price * item.quantity).toLocaleString('fr-FR')} FCFA</strong>
                               </span>
                             </div>
                           ))}
@@ -1460,10 +1506,10 @@ export function SellerDashboard({
               <div className="p-3.5 bg-slate-50 border border-slate-100 rounded-2xl text-[10px] text-slate-500 space-y-2 leading-relaxed">
                 <span className="block font-bold text-slate-700">💡 Comment ça marche ?</span>
                 <p>
-                  1. Le citoyen s&apos;inscrit comme livreur indépendant.<br />
-                  2. Son identité est vérifiée instantanément par biométrie.<br />
+                  1. Le coursier s&apos;inscrit comme livreur indépendant avec ses justificatifs.<br />
+                  2. Son dossier est vérifié et approuvé par l&apos;administration.<br />
                   3. Il obtient son code unique <strong>DRV-...</strong> dans son profil.<br />
-                  4. Il vous communique son code pour être associé !
+                  4. Il vous communique son code pour être associé à votre commerce !
                 </p>
               </div>
             </div>
@@ -1488,7 +1534,7 @@ export function SellerDashboard({
                   <div className="max-w-sm mx-auto">
                     <h5 className="font-extrabold text-slate-800 text-xs">Aucun coursier enregistré pour le moment</h5>
                     <p className="text-[11px] text-slate-400 leading-relaxed mt-1">
-                      Vous n&apos;avez lié aucun livreur. Pour commencer les tests, cliquez sur l&apos;un des codes ci-dessous dans la zone de démo !
+                      Demandez son identifiant <code>DRV-...</code> à un livreur agréé puis saisissez-le dans le formulaire ci-contre pour l&apos;associer.
                     </p>
                   </div>
                 </div>
@@ -1882,14 +1928,14 @@ export function SellerDashboard({
                 📢 Vous discutez avec l&apos;Acheteur au sujet de la disponibilité et fraîcheur des stocks de votre étal.
               </div>
 
-              {((orders.find(o => o.id === selectedChatOrder.id)?.messages) || []).length === 0 ? (
+              {decryptedSellerMsgs.length === 0 ? (
                 <div className="flex-grow flex flex-col items-center justify-center text-center p-6 space-y-2 opacity-65">
                   <span className="text-2xl">💬</span>
                   <p className="text-xs text-slate-500 font-bold leading-normal">Aucun message échangé pour le moment.</p>
                   <p className="text-[10px] text-slate-400 font-semibold leading-normal max-w-[240px]">Envoyez un message d&apos;accueil pour rassurer l&apos;acheteur sur sa commande !</p>
                 </div>
               ) : (
-                ((orders.find(o => o.id === selectedChatOrder.id)?.messages) || []).map((msg) => {
+                decryptedSellerMsgs.map((msg) => {
                   const isMe = msg.senderRole === 'seller';
                   return (
                     <div key={msg.id} className={`flex ${isMe ? 'justify-end' : 'justify-start'} animate-fade-in`}>

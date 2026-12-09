@@ -20,13 +20,10 @@ export function OrderMap({
 
   useEffect(() => {
     if (latitude !== null && longitude !== null) {
-      // Create embedding string for Google Maps
       const url = `https://maps.google.com/maps?q=${latitude},${longitude}&t=&z=15&ie=UTF8&iwloc=&output=embed`;
       setMapUrl(url);
     } else {
-      // Default to Lyon coordinates if empty
-      const url = `https://maps.google.com/maps?q=45.764043,4.835659&t=&z=12&ie=UTF8&iwloc=&output=embed`;
-      setMapUrl(url);
+      setMapUrl('');
     }
   }, [latitude, longitude]);
 

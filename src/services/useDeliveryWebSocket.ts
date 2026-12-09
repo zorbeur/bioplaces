@@ -176,6 +176,13 @@ export function useDeliveryWebSocket({
               if (data.participants && Array.isArray(data.participants)) {
                 setParticipants(data.participants);
               }
+              if (data.driverLocation && data.driverLocation.coordinates) {
+                setDriverLocation({
+                  coordinates: data.driverLocation.coordinates,
+                  statusText: data.driverLocation.statusText,
+                  timestamp: data.driverLocation.timestamp
+                });
+              }
               break;
             }
 

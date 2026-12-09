@@ -135,6 +135,8 @@ class SQLiteDatabaseWrapper {
         coordinates: row.coordinates ? safeJsonParse(String(row.coordinates), undefined) : undefined,
         subtotal,
         deliveryFee,
+        referralDiscount: row.referralDiscount !== null && row.referralDiscount !== undefined ? Number(row.referralDiscount) : undefined,
+        referralCodeUsed: row.referralCodeUsed ? String(row.referralCodeUsed) : undefined,
         total: totalAmount,
         totalAmount,
         status: (row.status ? String(row.status) : 'pending') as Order['status'],
@@ -248,8 +250,8 @@ class SQLiteDatabaseWrapper {
     const ordersOldestFirst = [...this.data.orders].reverse();
     for (const o of ordersOldestFirst) {
       statements.push({
-        sql: `INSERT INTO orders (id, buyerId, clientName, clientPhone, deliveryAddress, coordinates, subtotal, deliveryFee, totalAmount, status, createdAt, assignedDriverId, depositRequiredAmount, depositPaid, items, messages, notes, rating, feedback)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        sql: `INSERT INTO orders (id, buyerId, clientName, clientPhone, deliveryAddress, coordinates, subtotal, deliveryFee, referralDiscount, referralCodeUsed, totalAmount, status, createdAt, assignedDriverId, depositRequiredAmount, depositPaid, items, messages, notes, rating, feedback)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           o.id,
           o.buyerId || null,
@@ -259,6 +261,8 @@ class SQLiteDatabaseWrapper {
           o.coordinates ? JSON.stringify(o.coordinates) : null,
           o.subtotal ?? 0,
           o.deliveryFee ?? 0,
+          o.referralDiscount ?? null,
+          o.referralCodeUsed || null,
           o.total ?? o.totalAmount ?? 0,
           o.status || 'pending',
           o.createdAt || new Date().toISOString(),
@@ -376,6 +380,8 @@ export async function initDb() {
       coordinates TEXT,
       subtotal REAL,
       deliveryFee REAL,
+      referralDiscount REAL,
+      referralCodeUsed TEXT,
       totalAmount REAL,
       status TEXT,
       createdAt TEXT,
@@ -417,6 +423,8 @@ export async function initDb() {
     { name: 'coordinates', definition: 'TEXT' },
     { name: 'subtotal', definition: 'REAL' },
     { name: 'deliveryFee', definition: 'REAL' },
+    { name: 'referralDiscount', definition: 'REAL' },
+    { name: 'referralCodeUsed', definition: 'TEXT' },
     { name: 'depositRequiredAmount', definition: 'REAL' },
     { name: 'rating', definition: 'INTEGER' },
     { name: 'feedback', definition: 'TEXT' }

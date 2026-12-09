@@ -20,19 +20,19 @@ export function FideliteBadgeWidget({
 }: FideliteBadgeWidgetProps) {
   const [copied, setCopied] = useState<boolean>(false);
 
-  // 1. Calculate loyalty points: 1 point per 1000 FCFA spent, plus 50 points per delivery placed
-  const loyaltyPoints = Math.round((totalAmountsSpent / 1000) + (ordersPlacedCount * 50)) + (currentUser?.score || 0);
+  // 1. Points réels enregistrés sur le compte (attribués par le serveur : +10 livraison, +15 avis, +25 parrainage)
+  const loyaltyPoints = currentUser?.score || 0;
 
-  // 2. Carbon calculations: cargo bike saves about 220g (0.22kg) of CO2 per order compared to urban vans/cars
-  const co2SavedKg = Number((ordersPlacedCount * 0.42).toFixed(2)); // let's say 420g saved average per delivery
+  // 2. Estimation indicative CO2 : ~420g (0.42 kg) évités en moyenne par livraison vélo cargo vs véhicule thermique
+  const co2SavedKg = Number((ordersPlacedCount * 0.42).toFixed(2));
 
-  // 3. Determine level
+  // 3. Paliers honorifiques coopératifs (remises de gros gérées directement dans le catalogue)
   const getFidelityTier = (points: number) => {
     if (points >= 1500) {
       return {
         name: "Souverain de l'Écosystème",
         badge: "👑",
-        description: "Livraisons à 100% gratuites & Panier Découverte Coopératif trimestriel offert !",
+        description: "Ambassadeur historique de la coopérative locale et parrain actif du réseau.",
         color: "from-amber-500 via-orange-500 to-red-500 text-amber-900 border-amber-300",
         bgLight: "bg-amber-50 border-amber-100",
         next: null,
@@ -42,7 +42,7 @@ export function FideliteBadgeWidget({
       return {
         name: "Baobab d'Honneur",
         badge: "🌳",
-        description: "Livraisons gratuites dès 5 000 FCFA & -5% sur vos paniers horticoles.",
+        description: "Membre fidèle soutenant régulièrement les exploitations et livreurs de proximité.",
         color: "from-teal-500 to-emerald-600 text-teal-950 border-emerald-300",
         bgLight: "bg-teal-50 border-teal-100",
         next: { name: "Souverain de l'Écosystème", points: 1500 },
@@ -52,7 +52,7 @@ export function FideliteBadgeWidget({
       return {
         name: "Gombo Royal",
         badge: "🌿",
-        description: "-20% sur la livraison de tous vos produits maraîchers.",
+        description: "Client engagé en circuit court. Cumulez des points à chaque livraison et évaluation.",
         color: "from-emerald-400 to-teal-500 text-emerald-950 border-emerald-200",
         bgLight: "bg-emerald-50/50 border-emerald-100/60",
         next: { name: "Baobab d'Honneur", points: 600 },
@@ -62,7 +62,7 @@ export function FideliteBadgeWidget({
       return {
         name: "Manioc de Bronze",
         badge: "🌱",
-        description: "Statut d'initiation. Atteignez 150 points pour activer vos réductions d'impact !",
+        description: "Statut initial. Gagnez +10 pts par livraison confirmée, +15 pts par avis et +25 pts par parrainage.",
         color: "from-slate-400 to-slate-500 text-slate-800 border-slate-200",
         bgLight: "bg-slate-50 border-slate-100",
         next: { name: "Gombo Royal", points: 150 },
@@ -184,18 +184,17 @@ export function FideliteBadgeWidget({
         </div>
       </div>
 
-      {/* Sustainable eco challenges banner */}
+      {/* Sustainable eco activity reminder */}
       <div className="bg-gradient-to-r from-emerald-950 to-teal-900 rounded-2xl p-4 text-white relative overflow-hidden shadow-md">
-        {/* Floating background zap */}
         <Zap className="opacity-10 absolute -bottom-3 -right-3 w-20 h-20 text-emerald-300 pointer-events-none" />
         
         <div className="space-y-3">
           <div className="flex items-center gap-1.5 text-white">
-            <Sparkles className="w-4 h-4 text-amber-400 animate-spin" />
-            <span className="text-[10px] font-bold tracking-wider uppercase font-mono">Défi Hebdo : Zéro Émission</span>
+            <Sparkles className="w-4 h-4 text-amber-400" />
+            <span className="text-[10px] font-bold tracking-wider uppercase font-mono">Programme Points Coopératifs</span>
           </div>
           <p className="text-[11px] text-emerald-100 font-medium leading-relaxed">
-            Passez {ordersPlacedCount >= 2 ? "une prochaine" : "votre première"} commande de saison pour remporter <strong className="text-amber-400">+100 points d'impact</strong> immédiats !
+            Recevez <strong className="text-amber-400">+10 points</strong> par livraison confirmée, <strong className="text-amber-400">+15 points</strong> par évaluation et <strong className="text-amber-400">+25 points</strong> lors d&apos;un parrainage livré (dépenses cumulées : {totalAmountsSpent.toLocaleString('fr-FR')} FCFA).
           </p>
         </div>
       </div>

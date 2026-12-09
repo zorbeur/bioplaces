@@ -110,7 +110,7 @@ export function DeliveryLiveChat({
           badgeBg: 'bg-emerald-50 border-emerald-200 text-emerald-800',
           dotColor: 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.7)]',
           label: 'Connecté',
-          tooltip: 'Messagerie WebSocket active : liaison instantanée et chiffrée de bout en bout (AES-GCM)',
+          tooltip: 'Messagerie WebSocket active : liaison instantanée chiffrée en AES-GCM par commande',
           animate: false
         };
       case 'connecting':
@@ -179,9 +179,9 @@ export function DeliveryLiveChat({
                 }
               </span>
               <span className="text-slate-300">•</span>
-              <span className="inline-flex items-center gap-1 text-[9.5px] font-extrabold text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-100/60">
+              <span className="inline-flex items-center gap-1 text-[9.5px] font-extrabold text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-100/60" title={isE2EEActive ? 'Chiffrement client AES-GCM 256 bits actif' : 'Chiffrement standard'}>
                 <Lock className="w-2.5 h-2.5" />
-                <span>E2EE Actif</span>
+                <span>AES-GCM Actif</span>
               </span>
             </div>
           </div>
@@ -255,8 +255,8 @@ export function DeliveryLiveChat({
           <Lock className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
           <span>
             {viewerRole === 'driver' 
-              ? 'Consignes immédiates & canal chiffré de bout en bout (AES-GCM)' 
-              : 'Consignes d\'accès (codes, interphone) protégées par chiffrement de bout en bout.'}
+              ? 'Consignes immédiates & canal chiffré applicatif (AES-GCM)' 
+              : 'Consignes d\'accès (codes, interphone) chiffrées en AES-GCM.'}
           </span>
         </div>
         <button
@@ -275,13 +275,13 @@ export function DeliveryLiveChat({
         <div className="bg-white border border-slate-200/80 rounded-xl p-3 text-center space-y-1 max-w-sm mx-auto shadow-2xs">
           <div className="flex items-center justify-center gap-1.5 text-[10px] font-bold text-indigo-700 uppercase tracking-wider">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Canal E2EE Sécurisé</span>
+            <span>Canal Chiffré AES-GCM</span>
           </div>
           <p className="text-xs text-slate-700 font-medium">
             Destination : <strong className="text-slate-900">{order.deliveryAddress || 'Adresse client'}</strong>
           </p>
           <p className="text-[10px] text-slate-400">
-            Chiffrement client AES-GCM 256 bits et accusés de réception en temps réel.
+            Chiffrement client AES-GCM 256 bits (clé dérivée de la commande) et accusés de réception en temps réel.
           </p>
         </div>
 
@@ -340,7 +340,7 @@ export function DeliveryLiveChat({
                   {isMe && (
                     <div className="flex items-center justify-end gap-1 px-1 text-[9.5px]">
                       {msg.encrypted && (
-                        <span className="text-[8.5px] text-indigo-500/80 font-bold flex items-center gap-0.5" title="Message chiffré de bout en bout">
+                        <span className="text-[8.5px] text-indigo-500/80 font-bold flex items-center gap-0.5" title="Message chiffré en AES-GCM">
                           <Lock className="w-2.5 h-2.5" />
                         </span>
                       )}

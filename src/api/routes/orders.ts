@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { getDb, withDbLock } from '../db';
 import { Order, User, ChatMessage } from '../../types';
 import { authenticate, requireRole, AuthRequest } from '../middleware/auth';
+import { getWholesaleLinePricing } from '../../utils/pricing';
 
 const router = Router();
 
@@ -61,13 +62,15 @@ const createOrderSchema = z.object({
       accuracy: z.number().finite().min(0).optional()
     })
     .optional(),
-  notes: z.string().trim().max(1000).optional()
+  notes: z.string().trim().max(1000).optional(),
+  referralCode: z.string().trim().max(40).optional()
 });
 
 const updateStatusSchema = z.object({
   status: z.enum(['pending', 'preparing', 'delivering', 'delivered', 'cancelled']).optional(),
   assignedDriverId: z.union([z.string().trim().max(80), z.null()]).optional(),
-  notes: z.string().trim().max(1000).optional()
+  notes: z.string().trim().max(1000).optional(),
+  deliveryCode: z.string().trim().max(60).optional()
 });
 
 const ratingSchema = z.object({
@@ -188,10 +191,17 @@ router.post('/', async (req: AuthRequest, res) => {
             message: `Stock insuffisant pour "${product.name}" (disponible : ${product.stock}).`
           } as const;
         }
-        canonicalItems.push({ product: { ...product }, quantity: qty });
+        const pricing = getWholesaleLinePricing(product, qty);
+        canonicalItems.push({
+          product: { ...product },
+          quantity: qty,
+          unitPrice: pricing.discountedUnitPrice,
+          discountPercent: pricing.discountPercent,
+          lineTotal: pricing.lineTotal
+        });
       }
 
-      const subtotal = canonicalItems.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
+      const subtotal = canonicalItems.reduce((sum, item) => sum + (item.lineTotal ?? item.product.price * item.quantity), 0);
       if (subtotal < settings.minOrderAmount) {
         return {
           status: 400,
@@ -199,9 +209,43 @@ router.post('/', async (req: AuthRequest, res) => {
         } as const;
       }
 
+      // Optional referral code validation (first valid non-cancelled order only, cannot self-refer)
+      let referralDiscount = 0;
+      let referralCodeUsed: string | undefined;
+      const rawReferral = parsed.referralCode?.trim().toUpperCase();
+      if (rawReferral) {
+        const hasPriorOrder = db.data.orders.some(
+          (o) => o.buyerId === user.id && o.status !== 'cancelled'
+        );
+        if (hasPriorOrder) {
+          return {
+            status: 400,
+            message: 'Le code de parrainage est réservé à votre première commande.'
+          } as const;
+        }
+        const referrer = db.data.users.find(
+          (u) => !u.isBanned && `TERROIR-${u.id.slice(-5).toUpperCase()}` === rawReferral
+        );
+        if (!referrer) {
+          return {
+            status: 400,
+            message: 'Code de parrainage introuvable ou inactif.'
+          } as const;
+        }
+        if (referrer.id === user.id) {
+          return {
+            status: 400,
+            message: 'Vous ne pouvez pas utiliser votre propre code de parrainage.'
+          } as const;
+        }
+        referralDiscount = Math.min(subtotal, Math.max(0, Number(settings.referralRewardAmount) || 0));
+        referralCodeUsed = rawReferral;
+      }
+
+      const discountedSubtotal = Math.max(0, subtotal - referralDiscount);
       const deliveryFee =
-        subtotal >= settings.freeDeliveryThreshold ? 0 : settings.baseDeliveryFee;
-      const total = subtotal + deliveryFee;
+        discountedSubtotal >= settings.freeDeliveryThreshold ? 0 : settings.baseDeliveryFee;
+      const total = discountedSubtotal + deliveryFee;
 
       const depositRaw = canonicalItems.reduce((sum, item) => {
         const pct =
@@ -209,11 +253,12 @@ router.post('/', async (req: AuthRequest, res) => {
             ? item.product.depositPercentage
             : settings.defaultDepositPercentage;
         if (pct > 0) {
-          return sum + item.product.price * item.quantity * (pct / 100);
+          const lineBase = item.lineTotal ?? item.product.price * item.quantity;
+          return sum + lineBase * (pct / 100);
         }
         return sum;
       }, 0);
-      const depositRequiredAmount = Number(depositRaw.toFixed(2));
+      const depositRequiredAmount = Math.min(discountedSubtotal, Number(depositRaw.toFixed(2)));
 
       // Atomically decrement stock
       for (const [pid, qty] of qtyByProductId.entries()) {
@@ -226,6 +271,8 @@ router.post('/', async (req: AuthRequest, res) => {
         items: canonicalItems,
         subtotal,
         deliveryFee,
+        referralDiscount: referralDiscount > 0 ? referralDiscount : undefined,
+        referralCodeUsed,
         total,
         totalAmount: total,
         clientName: parsed.clientName,
@@ -243,7 +290,7 @@ router.post('/', async (req: AuthRequest, res) => {
 
       db.data.orders.unshift(newOrder);
       db.addLog(
-        `COMMANDE CRÉÉE : #${newOrder.id.slice(-6).toUpperCase()} par ${user.name} (${total.toLocaleString('fr-FR')} FCFA).`
+        `COMMANDE CRÉÉE : #${newOrder.id.slice(-6).toUpperCase()} par ${user.name} (${total.toLocaleString('fr-FR')} FCFA${referralDiscount > 0 ? `, parrainage -${referralDiscount.toLocaleString('fr-FR')} FCFA` : ''}).`
       );
       await db.write();
       return { order: newOrder } as const;
@@ -399,6 +446,16 @@ router.patch('/:id/status', async (req: AuthRequest, res) => {
               message: 'Seul le livreur agréé assigné ou un administrateur peut clôturer la livraison.'
             } as const;
           }
+          if (!isAdmin) {
+            const expectedCode = `TERROIR-QR-${order.id.slice(-6).toUpperCase()}`;
+            const submitted = (parsed.deliveryCode || '').trim().toUpperCase();
+            if (!submitted || (submitted !== expectedCode && submitted !== order.id.toUpperCase())) {
+              return {
+                status: 400,
+                message: 'Code de confirmation client (TERROIR-QR-...) requis et vérifié pour clôturer la livraison.'
+              } as const;
+            }
+          }
         } else if (nextStatus === 'cancelled') {
           const canCancel =
             isAdmin ||
@@ -426,7 +483,7 @@ router.patch('/:id/status', async (req: AuthRequest, res) => {
           db.addLog(`ANNULATION : Stock restitué pour la commande #${order.id.slice(-6).toUpperCase()}.`);
         }
 
-        // Award fidelity & courier points on delivery completion
+        // Award fidelity, referral & courier points on delivery completion
         if (nextStatus === 'delivered' && prevStatus !== 'delivered') {
           if (order.assignedDriverId) {
             const drv = db.data.users.find(
@@ -440,6 +497,14 @@ router.patch('/:id/status', async (req: AuthRequest, res) => {
             const buyer = db.data.users.find((u) => u.id === order.buyerId);
             if (buyer) {
               buyer.score = (buyer.score || 0) + 10;
+            }
+          }
+          if (order.referralCodeUsed) {
+            const referrer = db.data.users.find(
+              (u) => `TERROIR-${u.id.slice(-5).toUpperCase()}` === order.referralCodeUsed
+            );
+            if (referrer && referrer.id !== order.buyerId) {
+              referrer.score = (referrer.score || 0) + 25;
             }
           }
           db.addLog(`LIVRAISON VALIDÉE : Points attribués pour #${order.id.slice(-6).toUpperCase()}.`);
@@ -496,6 +561,23 @@ router.post('/:id/rating', async (req: AuthRequest, res) => {
         );
         if (drv) {
           drv.score = (drv.score || 0) + parsed.rating;
+        }
+      }
+
+      // Recalculate product ratings in catalog
+      const ratedProductIds = new Set<string>();
+      for (const item of order.items || []) {
+        const pid = item.product?.id;
+        if (!pid || ratedProductIds.has(pid)) continue;
+        ratedProductIds.add(pid);
+        const prod = db.data.products.find((p) => p.id === pid);
+        if (prod) {
+          const prevCount = prod.reviewCount || 0;
+          const baseCount = prevCount > 0 ? prevCount : 1;
+          const prevAvg = Number(prod.rating) || 5;
+          const nextAvg = ((prevAvg * baseCount) + parsed.rating) / (baseCount + 1);
+          prod.rating = Number(nextAvg.toFixed(1));
+          prod.reviewCount = prevCount + 1;
         }
       }
 

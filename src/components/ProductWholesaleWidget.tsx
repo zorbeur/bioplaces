@@ -13,6 +13,7 @@ import {
   ClipboardList
 } from 'lucide-react';
 import { Product } from '../types';
+import { getWholesaleLinePricing } from '../utils/pricing';
 import { motion } from 'motion/react';
 
 interface ProductWholesaleWidgetProps {
@@ -56,23 +57,13 @@ export function ProductWholesaleWidget({
     );
   }
 
-  // Calculate dynamic volume pricing
+  // Calculate dynamic volume pricing using shared helper
   const basePrice = product.price;
-  
-  // Custom discounts schedules based on product unit count simulation
-  // 1-9 units: normal price
-  // 10-29 units: 12% discount (Semi-gros)
-  // 30+ units: 22% discount (Gros professionnel)
-  let discountPercent = 0;
-  if (wholesaleQty >= 30) {
-    discountPercent = 22;
-  } else if (wholesaleQty >= 10) {
-    discountPercent = 12;
-  }
-
-  const unitDiscountedPrice = Math.round(basePrice * (1 - discountPercent / 100));
-  const lotTotalPrice = unitDiscountedPrice * wholesaleQty;
-  const savedAmount = Math.round((basePrice - unitDiscountedPrice) * wholesaleQty);
+  const pricing = getWholesaleLinePricing(product, wholesaleQty);
+  const discountPercent = pricing.discountPercent;
+  const unitDiscountedPrice = pricing.discountedUnitPrice;
+  const lotTotalPrice = pricing.lineTotal;
+  const savedAmount = pricing.savedAmount;
 
   // Generate deterministic West African bulk packing descriptions
   const getPackagingDetails = () => {

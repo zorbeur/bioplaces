@@ -55,6 +55,7 @@ import { ProductWholesaleWidget } from './components/ProductWholesaleWidget';
 import { LeaderboardSection } from './components/LeaderboardSection';
 import { InAppToast, ToastMessage } from './components/InAppToast';
 import { FideliteBadgeWidget } from './components/FideliteBadgeWidget';
+import { getWholesaleLinePricing } from './utils/pricing';
 
 // Default initial users seed for easy testing
 
@@ -153,6 +154,7 @@ export default function App() {
   const [longitude, setLongitude] = useState<number | null>(null);
   const [isLocating, setIsLocating] = useState<boolean>(false);
   const [notes, setNotes] = useState<string>('');
+  const [referralCodeInput, setReferralCodeInput] = useState<string>('');
   const [formError, setFormError] = useState<string>('');
 
   // Track active order tracker detail screen
@@ -576,8 +578,11 @@ export default function App() {
     );
   };
 
-  // Cart Metrics Calculations
-  const cartSubtotal = cart.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
+  // Cart Metrics Calculations (using shared wholesale pricing tiers)
+  const cartSubtotal = cart.reduce(
+    (sum, item) => sum + getWholesaleLinePricing(item.product, item.quantity).lineTotal,
+    0
+  );
   const deliveryFee = cartSubtotal >= settings.freeDeliveryThreshold ? 0 : settings.baseDeliveryFee;
   const cartTotal = cartSubtotal + deliveryFee;
 
@@ -632,7 +637,8 @@ export default function App() {
         clientPhone: clientPhone.trim(),
         deliveryAddress: deliveryAddress.trim(),
         coordinates: latitude && longitude ? { latitude, longitude } : undefined,
-        notes: notes.trim() || undefined
+        notes: notes.trim() || undefined,
+        referralCode: referralCodeInput.trim() ? referralCodeInput.trim().toUpperCase() : undefined
       });
 
       setOrders((prev) => [savedOrder, ...prev]);
@@ -640,6 +646,7 @@ export default function App() {
       setLastPlacedOrder(savedOrder);
       setShowOrderSuccessModal(true);
       setNotes('');
+      setReferralCodeInput('');
 
       // Refresh catalog so decremented stock reflects immediately
       ProductService.getAll().then(setProducts).catch(() => {});
@@ -677,9 +684,12 @@ export default function App() {
   });
 
   // Order lifecycle status transitions persisted on backend
-  const handleUpdateStatus = async (orderId: string, nextStatus: Order['status']) => {
+  const handleUpdateStatus = async (orderId: string, nextStatus: Order['status'], deliveryCode?: string) => {
     try {
-      const savedOrder = await OrderService.updateStatus(orderId, { status: nextStatus });
+      const savedOrder = await OrderService.updateStatus(orderId, {
+        status: nextStatus,
+        ...(deliveryCode ? { deliveryCode } : {})
+      });
       setOrders((prev) => prev.map((o) => (o.id === orderId ? savedOrder : o)));
       if (activeOrder && activeOrder.id === orderId) {
         setActiveOrder(savedOrder);
@@ -913,6 +923,7 @@ export default function App() {
       if (activeOrder && activeOrder.id === orderId) {
         setActiveOrder(savedOrder);
       }
+      ProductService.getAll().then(setProducts).catch(() => {});
       UserService.getLeaderboard().then(setLeaderboardDrivers).catch(() => {});
       showToast('Avis Enregistré', `Merci pour votre note de ${rating} étoiles !`, 'success');
       addLog(`ÉVALUATION CLIENT : Commande #${orderId.slice(-6).toUpperCase()} notée ${rating}/5 étoiles.`);
@@ -1453,6 +1464,16 @@ export default function App() {
                   </div>
                 </div>
 
+                {currentUser && (
+                  <FideliteBadgeWidget
+                    currentUser={currentUser}
+                    ordersPlacedCount={orders.filter((o) => o.status === 'delivered').length}
+                    totalAmountsSpent={orders.filter((o) => o.status === 'delivered').reduce((sum, o) => sum + o.total, 0)}
+                    onTriggerAuth={() => setShowAuthModal(true)}
+                    referralRewardAmount={settings.referralRewardAmount}
+                  />
+                )}
+
                 {!currentUser ? (
                   <div className="bg-white rounded-3xl border border-slate-200 p-12 text-center max-w-md mx-auto space-y-4 shadow-sm">
                     <div className="bg-emerald-50 rounded-full w-14 h-14 mx-auto flex items-center justify-center text-emerald-600">
@@ -1550,7 +1571,7 @@ export default function App() {
                                       onClick={() => handlePayOrderDeposit(order.id)}
                                       className="bg-amber-600 hover:bg-amber-700 active:scale-95 text-white font-black text-[9.5px] uppercase tracking-wider px-3 py-1.5 rounded-lg transition-transform cursor-pointer shrink-0 self-start sm:self-auto"
                                     >
-                                      Payer l&apos;acompte par CB
+                                      Confirmer l&apos;acompte (Simulation)
                                     </button>
                                   </div>
                                 )}
@@ -1565,7 +1586,7 @@ export default function App() {
                             title="Cliquez pour agrandir et présenter ce QR Code au livreur"
                           >
                             <img 
-                              src={`https://api.qrserver.com/v1/create-qr-code/?size=60x60&data=${encodeURIComponent(order.id)}`} 
+                              src={`https://api.qrserver.com/v1/create-qr-code/?size=60x60&data=${encodeURIComponent('TERROIR-QR-' + order.id.slice(-6).toUpperCase())}`} 
                               alt="Mini QR Pass" 
                               className="w-11 h-11 object-contain rounded-lg bg-white border border-slate-200 p-0.5 group-hover:scale-105 transition-transform"
                             />
@@ -1584,7 +1605,7 @@ export default function App() {
                                 onClick={() => handlePayOrderDeposit(order.id)}
                                 className="w-full md:w-auto bg-amber-600 hover:bg-amber-700 active:scale-95 text-white font-extrabold text-xs px-4 py-2.5 rounded-xl transition-all shadow-xs flex items-center justify-center gap-1 cursor-pointer"
                               >
-                                Payer ({order.depositRequiredAmount.toLocaleString('fr-FR')} FCFA)
+                                Confirmer ({order.depositRequiredAmount.toLocaleString('fr-FR')} FCFA)
                               </button>
                             )}
                             <button
@@ -1875,51 +1896,66 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="space-y-4 max-h-[14rem] overflow-y-auto pr-1">
-                    {cart.map((item) => (
-                      <div 
-                        key={item.product.id}
-                        className="flex items-center justify-between gap-3 text-xs bg-slate-50 p-2.5 rounded-xl border border-slate-200 hover:bg-slate-100/50 transition-colors"
-                      >
-                        <img 
-                          src={item.product.imageUrl} 
-                          alt={item.product.name} 
-                          referrerPolicy="no-referrer"
-                          className="w-10 h-10 object-cover rounded-lg bg-slate-200 shrink-0" 
-                        />
-                        
-                        <div className="flex-1 min-w-0 space-y-0.5 font-semibold">
-                          <p className="font-bold text-slate-800 truncate">{item.product.name}</p>
-                          <p className="text-slate-500 text-[11px]">👤 {item.product.producer}</p>
-                          <p className="text-slate-500">{item.quantity} × {item.product.price.toLocaleString('fr-FR')} FCFA</p>
-                        </div>
-                        
-                        <div className="flex flex-col items-end gap-1 shrink-0">
-                          <span className="font-extrabold text-slate-800 text-right">
-                            {(item.product.price * item.quantity).toLocaleString('fr-FR')} FCFA
-                          </span>
+                    {cart.map((item) => {
+                      const linePricing = getWholesaleLinePricing(item.product, item.quantity);
+                      return (
+                        <div 
+                          key={item.product.id}
+                          className="flex items-center justify-between gap-3 text-xs bg-slate-50 p-2.5 rounded-xl border border-slate-200 hover:bg-slate-100/50 transition-colors"
+                        >
+                          <img 
+                            src={item.product.imageUrl} 
+                            alt={item.product.name} 
+                            referrerPolicy="no-referrer"
+                            className="w-10 h-10 object-cover rounded-lg bg-slate-200 shrink-0" 
+                          />
                           
-                          <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-0.5 shadow-xs">
-                            <button
-                              type="button"
-                              onClick={() => handleUpdateQuantity(item.product.id, item.quantity - 1)}
-                              className="w-4 h-4 hover:bg-slate-100 text-slate-600 rounded-md flex items-center justify-center font-bold text-[10px] cursor-pointer"
-                              title="Soustraire"
-                            >
-                              -
-                            </button>
-                            <span className="font-bold text-[10px] text-slate-950 w-3 text-center">{item.quantity}</span>
-                            <button
-                              type="button"
-                              onClick={() => handleUpdateQuantity(item.product.id, item.quantity + 1)}
-                              className="w-4 h-4 hover:bg-slate-100 text-slate-600 rounded-md flex items-center justify-center font-bold text-[10px] cursor-pointer"
-                              title="Additionner"
-                            >
-                              +
-                            </button>
+                          <div className="flex-1 min-w-0 space-y-0.5 font-semibold">
+                            <p className="font-bold text-slate-800 truncate">{item.product.name}</p>
+                            <p className="text-slate-500 text-[11px]">👤 {item.product.producer}</p>
+                            <div className="flex items-center gap-1.5 flex-wrap text-slate-500">
+                              <span>{item.quantity} × {linePricing.discountedUnitPrice.toLocaleString('fr-FR')} FCFA</span>
+                              {linePricing.discountPercent > 0 && (
+                                <span className="bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded text-[9px] font-black">
+                                  -{linePricing.discountPercent}% gros
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          
+                          <div className="flex flex-col items-end gap-1 shrink-0">
+                            <span className="font-extrabold text-slate-800 text-right">
+                              {linePricing.lineTotal.toLocaleString('fr-FR')} FCFA
+                            </span>
+                            {linePricing.discountPercent > 0 && (
+                              <span className="text-[9.5px] line-through text-slate-400">
+                                {linePricing.rawTotal.toLocaleString('fr-FR')} FCFA
+                              </span>
+                            )}
+                            
+                            <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-0.5 shadow-xs">
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateQuantity(item.product.id, item.quantity - 1)}
+                                className="w-4 h-4 hover:bg-slate-100 text-slate-600 rounded-md flex items-center justify-center font-bold text-[10px] cursor-pointer"
+                                title="Soustraire"
+                              >
+                                -
+                              </button>
+                              <span className="font-bold text-[10px] text-slate-950 w-3 text-center">{item.quantity}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateQuantity(item.product.id, item.quantity + 1)}
+                                className="w-4 h-4 hover:bg-slate-100 text-slate-600 rounded-md flex items-center justify-center font-bold text-[10px] cursor-pointer"
+                                title="Additionner"
+                              >
+                                +
+                              </button>
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
@@ -1953,16 +1989,17 @@ export default function App() {
                       const potentialDeposit = cart.reduce((sum, item) => {
                         const pct = item.product.depositPercentage !== undefined ? item.product.depositPercentage : settings.defaultDepositPercentage;
                         if (pct > 0) {
-                          return sum + (item.product.price * item.quantity) * (pct / 100);
+                          const lineTotal = getWholesaleLinePricing(item.product, item.quantity).lineTotal;
+                          return sum + lineTotal * (pct / 100);
                         }
                         return sum;
                       }, 0);
                       
-                      if (potentialDeposit > 0) {
+                      if (potentialDeposit > 0 && cartSubtotal > 0) {
                         return (
                           <div className="bg-amber-50 rounded-xl p-3 border border-amber-200 text-[10.5px] text-amber-900 leading-relaxed font-semibold space-y-1 mt-1 font-sans">
                             <span className="block font-black text-amber-950 uppercase tracking-wide">🔒 Acompte requis par le vendeur</span>
-                            <p>Cette commande comporte des produits exigeant la garantie d&apos;un acompte de <strong>{potentialDeposit.toLocaleString('fr-FR')} FCFA</strong> ({Math.round(potentialDeposit / cartSubtotal * 100)}% de l&apos;achat) pour être préparés.</p>
+                            <p>Cette commande comporte des produits exigeant la garantie d&apos;un acompte de <strong>{Math.round(potentialDeposit).toLocaleString('fr-FR')} FCFA</strong> ({Math.round((potentialDeposit / cartSubtotal) * 100)}% de l&apos;achat) pour être préparés.</p>
                           </div>
                         );
                       }
@@ -2073,6 +2110,19 @@ export default function App() {
                         className="w-full bg-slate-50 border border-slate-200 px-3.5 py-2.5 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none placeholder-slate-400"
                       />
                     </div>
+
+                    {/* Referral code */}
+                    <div className="space-y-1">
+                      <label htmlFor="referral-code-input" className="text-slate-600 text-[11px] font-bold block">Code parrainage (Optionnel — 1re commande)</label>
+                      <input
+                        type="text"
+                        id="referral-code-input"
+                        placeholder="Ex: TERROIR-XXXXX"
+                        value={referralCodeInput}
+                        onChange={(e) => setReferralCodeInput(e.target.value)}
+                        className="w-full bg-slate-50 border border-slate-200 px-3.5 py-2.5 rounded-xl text-xs font-mono font-bold uppercase text-slate-800 focus:outline-none placeholder-slate-400"
+                      />
+                    </div>
                   </div>
 
                   {formError && (
@@ -2086,10 +2136,10 @@ export default function App() {
                     <div className="bg-emerald-50/50 rounded-xl border border-emerald-100/70 p-3 flex items-center justify-between gap-3 text-left animate-fade-in">
                       <div className="space-y-0.5">
                         <span className="text-[10px] font-black text-emerald-700 tracking-wide uppercase flex items-center gap-1">
-                          🌱 Impact Carbone de l'achat
+                          🌱 Circuit Court &amp; Fidélité
                         </span>
                         <p className="text-[10.5px] font-semibold text-slate-700 leading-normal">
-                          Évite <strong className="text-emerald-800 font-black">0.42 kg</strong> de CO₂ & rapporte <strong className="text-emerald-800 font-extrabold">+{Math.round(cartTotal / 1000) + 50} points</strong> éco-fédérateurs !
+                          Livraison sans intermédiaire et <strong className="text-emerald-800 font-extrabold">+10 points de fidélité</strong> crédités à la remise confirmée.
                         </p>
                       </div>
                       <span className="text-xl shrink-0">🌍</span>
@@ -2264,30 +2314,45 @@ export default function App() {
               <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-md uppercase tracking-wider">
                 Code de Parrainage
               </span>
-              <h3 className="font-extrabold text-slate-900 text-sm">Gagnez {settings.referralRewardAmount.toLocaleString('fr-FR')} FCFA de réduction</h3>
+              <h3 className="font-extrabold text-slate-900 text-sm">Offrez {settings.referralRewardAmount.toLocaleString('fr-FR')} FCFA à vos proches</h3>
               <p className="text-slate-500 text-xs leading-relaxed font-semibold block mt-0.5">
-                Partagez le code de parrainage exclusif ci-dessous avec vos amis de votre région. Dès leur première commande, ils bénéficient de {settings.referralRewardAmount.toLocaleString('fr-FR')} FCFA offerts et vous recevez {settings.referralRewardAmount.toLocaleString('fr-FR')} FCFA de crédit cagnotte !
+                {currentUser
+                  ? `Partagez votre code personnel ci-dessous. Lors de sa première commande, votre filleul bénéficie de ${settings.referralRewardAmount.toLocaleString('fr-FR')} FCFA de remise immédiate et vous gagnez +25 points à la livraison.`
+                  : "Connectez-vous ou créez un compte pour obtenir votre code personnel de parrainage."}
               </p>
             </div>
 
-            <div className="flex items-center gap-2 bg-slate-100 border border-slate-200 rounded-xl p-2.5">
-              <span className="font-mono font-bold text-xs text-slate-800 select-all flex-1 pl-1">
-                TERROIR-VOISINS-{settings.referralRewardAmount}
-              </span>
+            {currentUser ? (
+              <div className="flex items-center gap-2 bg-slate-100 border border-slate-200 rounded-xl p-2.5">
+                <span className="font-mono font-bold text-xs text-slate-800 select-all flex-1 pl-1">
+                  {`TERROIR-${currentUser.id.slice(-5).toUpperCase()}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(`TERROIR-${currentUser.id.slice(-5).toUpperCase()}`);
+                    setCopySuccess(true);
+                    setTimeout(() => setCopySuccess(false), 2000);
+                  }}
+                  className={`text-[11px] font-bold px-3 py-1.5 rounded-lg active:scale-95 transition-all text-white cursor-pointer ${
+                    copySuccess ? 'bg-emerald-600' : 'bg-slate-900 hover:bg-slate-800'
+                  }`}
+                >
+                  {copySuccess ? 'Copié !' : 'Copier'}
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
                 onClick={() => {
-                  navigator.clipboard.writeText(`TERROIR-VOISINS-${settings.referralRewardAmount}`);
-                  setCopySuccess(true);
-                  setTimeout(() => setCopySuccess(false), 2000);
+                  setShowReferralPopup(false);
+                  setShowAuthModal(true);
                 }}
-                className={`text-[11px] font-bold px-3 py-1.5 rounded-lg active:scale-95 transition-all text-white cursor-pointer ${
-                  copySuccess ? 'bg-emerald-600' : 'bg-slate-900 hover:bg-slate-800'
-                }`}
+                className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 font-bold text-xs text-white rounded-xl transition-all cursor-pointer"
               >
-                {copySuccess ? 'Copié !' : 'Copier'}
+                Se connecter pour obtenir mon code
               </button>
-            </div>
+            )}
 
             <button
               onClick={() => setShowReferralPopup(false)}
